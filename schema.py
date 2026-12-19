@@ -62,9 +62,10 @@ def kv_formats(ctx):
             return ("fp16",)
         return ("fp16", "q8_0") + (("q4_0", "fp8") if ampere else ())
     big = a in QWEN35 + QWEN4
+    flags = ctx.get("engine_flags")
+    nvfp4 = "nvfp4" in (flags or ()) if sys.platform == "darwin" else ampere and (flags is None or "nvfp4" in flags)
     return (("fp16",) + (("q8_0",) if big or a in ("kolibri1", "flint", "lfm2moe", "laguna") else ())
-            + (("q4_0",) if big else ()) + (("nvfp4",) if a in QWEN4 and ampere
-               and "nvfp4" in (ctx.get("engine_flags") or {"nvfp4"}) else ()))
+            + (("q4_0",) if big else ()) + (("nvfp4",) if a in QWEN4 and nvfp4 else ()))
 
 
 QWEN4_SAMPLING = {
@@ -613,8 +614,8 @@ llama_section(
     Setting("--ctx-size", "Context size", "int", "8192 tokens",
             "The longest conversation the model can hold, in tokens. Larger contexts use more memory."),
     Setting("--gpu-layers", "GPU layers", "text", "auto",
-            "How many model layers to offload to the GPU. Enter auto to let llama.cpp choose, or a whole number "
-            "(0 keeps every layer on the CPU)."),
+            "Enter auto to let llama.cpp choose, all to request every layer on the GPU, or a whole number. "
+            "Use 0 for CPU only. With all, the model may fail to load if GPU memory runs out."),
     Setting("--threads", "CPU threads", "int", "CPU default",
             "CPU threads used for generation. Leave blank to let llama.cpp choose."),
 )

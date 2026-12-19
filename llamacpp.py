@@ -84,8 +84,8 @@ def updated(c, values, other):
     if int(values.get("--ubatch-size", 1)) > int(values.get("--batch-size", 2048)):
         raise ValueError("Microbatch size must not exceed the batch size.")
     layers = values.get("--gpu-layers", "auto")
-    if layers != "auto" and not layers.isdecimal():
-        raise ValueError("GPU layers must be auto or a non-negative whole number.")
+    if layers not in ("auto", "all") and not layers.isdecimal():
+        raise ValueError("GPU layers must be auto, all or a non-negative whole number.")
     port = int(values.get("cfg:port", 8081))
     if not 1 <= port <= 65535:
         raise ValueError("Choose a port from 1 to 65535.")

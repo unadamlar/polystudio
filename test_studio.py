@@ -59,6 +59,7 @@ class StudioTest(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, "", "")
             return real_run(cmd, *a, **k)
         for p in (mock.patch("benchmark.HISTORY", SANDBOX / self._testMethodName),
+                  mock.patch.object(M, "outside_server", return_value=None),
                   mock.patch.object(M.subprocess, "run", run),
                   mock.patch.object(QMessageBox, "question", lambda *a, **k: self.answers.pop(0) if self.answers else Yes),
                   mock.patch.object(QMessageBox, "warning", lambda *a, **k: None),
@@ -349,6 +350,51 @@ class StudioTest(unittest.TestCase):
         (term / "setup.py").write_text("FAMILIES = {}\nVISION = {}\nPOLY_VISION_GPU_GB = 8\nVISION_THREADS_CAP = 4\n")
         os.utime(term / "setup.py", (1, 1))
         self.assertEqual(M.vision_tables(str(term))["gpu_gb"], 8)
+
+    def test_qwen4_nvfp4_needs_matching_gpu_and_engine(self):
+        row = self.w.rows["--kv"]
+
+        def offered(platform, sm, support, arch="qwen4exp"):
+            help_text = f"--model FILE\n  --dmtp-weights nvfp4\n  --kv fmt  fp16, {support}"
+            with mock.patch.object(sys, "platform", platform), mock.patch.object(M, "run_engine_help", return_value=help_text):
+                flags = M.engine_flags.__wrapped__("{}", None)
+                row.apply({"arch": arch, "sm": sm, "engine_flags": flags})
+                return row.w.findText("nvfp4") > 0
+
+        cuda = "nvfp4 (alias fp4, Qwen4 on CUDA SM80+)"
+        metal = "nvfp4 (alias fp4, Qwen4 on CUDA SM80+ and Apple Silicon Metal)"
+        self.assertTrue(offered("darwin", None, metal))
+        self.assertFalse(offered("darwin", None, cuda))
+        self.assertFalse(offered("darwin", None, metal, "qwen35moe"))
+        self.assertTrue(offered("linux", 8.0, cuda))
+        self.assertFalse(offered("linux", 7.5, metal))
+        self.assertFalse(offered("linux", None, metal))
+        self.assertFalse(offered("linux", 8.9, "q8_0"))
+
+    def test_llama_all_gpu_layers_round_trip(self):
+        gguf = SANDBOX / "gpu-layers.gguf"
+        gguf.touch()
+        with mock.patch.object(llamacpp, "executable", return_value=sys.executable):
+            profile = llamacpp.register(gguf)
+            self.addCleanup(profile.unlink, missing_ok=True)
+            self.w.refresh_models()
+            self.w.choose_config(profile)
+            row = self.w.rows["--gpu-layers"]
+            QTest.keyClicks(row.w, "all")
+            self.assertTrue(row.w.hasAcceptableInput())
+            self.assertTrue(self.w.save())
+            self.w.refresh_models()
+            self.w.choose_config(profile, force=True)
+            self.assertEqual(row.get(), "all")
+            cfg = json.loads(profile.read_text())
+            self.assertIn(["--gpu-layers", "all"], M.groups(llamacpp.command(cfg)))
+            row.reset_btn.click()
+            self.assertIsNone(row.get())
+            with self.assertRaises(ValueError):
+                llamacpp.updated(cfg, {"--gpu-layers": "-2"}, [])
+        for alias in ("-ngl", "--n-gpu-layers"):
+            values, other = M.parse_llama_args(["--gpu-layers", "auto", alias, "all", "--verbose"])
+            self.assertEqual((values, other), ({"--gpu-layers": "all"}, ["--verbose"]))
 
     def test_llamacpp_profile_registration_is_stable_and_separate(self):
         gguf = SANDBOX / "llama-test.gguf"

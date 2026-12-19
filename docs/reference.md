@@ -60,7 +60,7 @@ Each setting is explained, with its default and a recommendation where there is 
 
 ### llama.cpp settings
 
-Adjust context size, GPU layers, CPU threads, batch sizes, flash attention, a vision projector and the local port. Use **Other engine flags** for additional options supported by your installed server.
+Adjust context size, GPU layers, CPU threads, batch sizes, flash attention, a vision projector and the local port. Set **GPU layers** to `auto` to let llama.cpp choose, `all` to request every layer on the GPU, or a number to set the limit. Use **Other engine flags** for additional options supported by your installed server.
 
 ### PolyStrata settings and recommendations
 
@@ -191,6 +191,7 @@ For testing, `POLYSTRATA_UNIT` changes the systemd unit name the app uses (defau
 
 <br>
 
+- [Qwen4 cache formats](https://github.com/simplexai-labs/PolyStrata/blob/5a39517351373ec01d7db772089bea0608e41509/engine/src/poly/engine.cpp#L5655-L5676) include `nvfp4` on NVIDIA SM80+ and on Apple Silicon when the installed engine advertises Metal support.
 - The installed engine's `--help` gives flag defaults and recommends protecting two top experts when applying routing bias. The last setup choices come from `args_written` in the selected model's config.
 - The [engine's block cache calculation](https://github.com/simplexai-labs/PolyStrata/blob/bb3381bda362cfac82dd15ae5ff791f95672f9ce/engine/src/poly/main.cpp#L7760-L7774) and [context check](https://github.com/simplexai-labs/PolyStrata/blob/bb3381bda362cfac82dd15ae5ff791f95672f9ce/engine/src/poly/engine.cpp#L8751-L8760) explain when Qwen4 leaves the cache off. With 4,096 blocks, the context must exceed 22,528 tokens.
 - [PolyStrata's Qwen4 guide](https://github.com/simplexai-labs/PolyStrata/blob/bb3381bda362cfac82dd15ae5ff791f95672f9ce/docs/models/qwen4.md) covers Swift GSQ-RCO downloads, model-card sampling, when to switch from DFlash2 to embedded MTP and the choice between BasinKV and the block cache. [The Mac guide](https://github.com/simplexai-labs/PolyStrata/blob/bb3381bda362cfac82dd15ae5ff791f95672f9ce/docs/MAC.md#partial-cache-strata-poly-decode-controls) covers snapshot precision with a partial cache.

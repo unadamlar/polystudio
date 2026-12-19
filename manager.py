@@ -367,7 +367,10 @@ def engine_flags(c_json, mtime):
     Cached per engine file and its modification time."""
     c = json.loads(c_json)
     help_text = run_engine_help(c)
-    flags = set(re.findall(r"--[a-z0-9][a-z0-9-]*|nvfp4|int8k", help_text))
+    flags = set(re.findall(r"--[a-z0-9][a-z0-9-]*|int8k", help_text))
+    kv = help_text.partition("--kv fmt")[2].partition("\n  --")[0]
+    if re.search(r"nvfp4 .*Apple Silicon Metal" if sys.platform == "darwin" else r"\bnvfp4\b", kv):
+        flags.add("nvfp4")
     if "q8_0" in help_text.partition("--checkpoint-dtype")[2].partition("--")[0]:
         flags.add("checkpoint-q8")
     if "1/16 of RAM" in help_text.partition("--conversation-cache-min-free-mib")[2].partition("--")[0]:
@@ -584,7 +587,8 @@ def parse_args(args, known=True):
 
 def parse_llama_args(args):
     vals, other = {}, []
-    for chunk in groups(args):
+    aliases = {"-ngl": "--gpu-layers", "--n-gpu-layers": "--gpu-layers"}
+    for chunk in groups([aliases.get(arg, arg) for arg in args]):
         key = chunk[0]
         if key == "--model":
             continue
@@ -923,7 +927,7 @@ class Row(QFrame):
                 v.setNotation(QDoubleValidator.Notation.StandardNotation)
                 self.w.setValidator(v)
             elif s.key == "--gpu-layers":
-                self.w.setValidator(QRegularExpressionValidator(QRegularExpression(r"auto|[0-9]{0,6}")))
+                self.w.setValidator(QRegularExpressionValidator(QRegularExpression(r"auto|all|[0-9]{0,6}")))
             self.w.textChanged.connect(self.changed)
         if s.kind not in ("flag", "noflag"):
             self.w.setMinimumWidth(128)
