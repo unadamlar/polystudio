@@ -3088,25 +3088,27 @@ class Manager(QWidget):
                     status = "Couldn’t check for updates"
                 else:
                     latest, self.llama_choices = result
-                    newer = isinstance(build, int) and latest > build
-                    status = "Update available" if newer else "Up to date" if build == latest else ""
+                    status = "Up to date" if build == latest else ""
                     warning = "" if latest == updates.TESTED_LLAMA else " (untested)"
                     self.llama_versions.setText(f"{tested}      Latest nightly · b{latest}{warning}")
-                    if newer or not exe:
-                        for version, packages in self.llama_choices.items():
-                            if packages and (not exe or version > build):
-                                label = "Tested" if version == updates.TESTED_LLAMA else "Latest"
-                                self.llama_target.addItem(f"b{version} · {label}", version)
+                    for version in self.llama_choices:
+                        if not exe or (isinstance(build, int) and version > build):
+                            label = "Tested" if version == updates.TESTED_LLAMA else "Latest available"
+                            self.llama_target.addItem(f"b{version} · {label}", version)
                     if self.llama_target.count():
+                        if exe:
+                            status = "Update available"
+                            if self.llama_target.count() == 1:
+                                status += f" · b{self.llama_target.currentData()}"
                         self.llama_target.setVisible(self.llama_target.count() > 1)
                         self.llama_update.setText("Update llama.cpp…" if exe else "Install llama.cpp…")
                         self.llama_update.show()
-                    elif newer:
-                        status += " · See releases for manual installation"
+                    elif not exe or (isinstance(build, int) and latest > build):
+                        status = "No matching download yet"
                 update_status(self.llama_status, local, status)
                 self.update_buttons()
 
-            self.background.run(lambda: updates.llama_release(build if isinstance(build, int) else None), checked)
+            self.background.run(lambda: updates.llama_release(build if isinstance(build, int) else None, exe), checked)
 
         if exe:
             self.background.run(lambda: updates.llama_build(exe), installed)

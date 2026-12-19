@@ -206,7 +206,7 @@ def llama_build(exe):
     return int(match[1]) if match and int(match[1]) else None
 
 
-def llama_release(installed=None):
+def llama_release(installed=None, exe=None):
     # /latest is a stable marker. The downloadable server builds are tagged bNNNN.
     releases = github(LLAMA_REPO, "?per_page=6")
     builds = {int(r["tag_name"][1:]): r for r in releases if re.fullmatch(r"b\d+", r["tag_name"]) and r["assets"]}
@@ -218,8 +218,18 @@ def llama_release(installed=None):
                 builds[TESTED_LLAMA] = tested
         except (OSError, ValueError, KeyError):
             pass  # The latest nightly can still be offered.
-    choices = {b: llama_packages(b, builds[b]["assets"]) for b in (TESTED_LLAMA, build) if b in builds}
-    return build, choices
+    # GitHub publishes the tag before all platforms and GPU builds finish uploading.
+    backend = llama_backend(exe)
+    choices = {}
+    for version in sorted(builds, reverse=True):
+        if version <= (installed or 0):
+            break
+        if choices and version != TESTED_LLAMA:
+            continue
+        packages = llama_packages(version, builds[version]["assets"])
+        if any(name.startswith(backend) for name in packages):
+            choices[version] = packages
+    return build, dict(sorted(choices.items()))
 
 
 def llama_packages(build, assets):
@@ -242,26 +252,33 @@ def llama_packages(build, assets):
     return choices
 
 
-def preferred_build(exe, choices):
+def llama_backend(exe):
     """Match the selected backend, including the CUDA runtime major where recorded."""
-    if exe:
-        for lib in Path(exe).parent.glob("*ggml-*"):
-            match = re.search(r"ggml-(cuda|vulkan|sycl|openvino|hip|opencl)", lib.name.lower())
-            if not match:
-                continue
-            backend = match[1].upper().replace("HIP", "ROCM")
-            if backend == "CUDA":
-                try:
-                    with lib.open("rb") as f:
-                        major = re.search(rb"(?:libcudart\.so\.|cudart64_)(\d+)", f.read(1 << 20))
-                    if major:
-                        backend += " " + major[1].decode() + "."
-                except OSError:
-                    pass
-            for i, name in enumerate(choices):
-                if name.startswith(backend):
-                    return i
-    return list(choices).index("CPU") if "CPU" in choices else 0
+    if not exe or sys.platform == "darwin":
+        return ""
+    cpu = ""
+    for lib in Path(exe).parent.glob("*ggml-*"):
+        if "ggml-cpu" in lib.name.lower():
+            cpu = "CPU"
+        match = re.search(r"ggml-(cuda|vulkan|sycl|openvino|hip|opencl)", lib.name.lower())
+        if not match:
+            continue
+        backend = match[1].upper().replace("HIP", "ROCM")
+        if backend == "CUDA":
+            try:
+                with lib.open("rb") as f:
+                    major = re.search(rb"(?:libcudart\.so\.|cudart64_)(\d+)", f.read(1 << 20))
+                if major:
+                    backend += " " + major[1].decode() + "."
+            except OSError:
+                pass
+        return backend
+    return cpu
+
+
+def preferred_build(exe, choices):
+    backend = llama_backend(exe) or "CPU"
+    return next((i for i, name in enumerate(choices) if name.startswith(backend)), 0)
 
 
 def install_llama(folder, build, asset, progress, stopped):

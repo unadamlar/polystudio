@@ -652,14 +652,41 @@ class StudioTest(unittest.TestCase):
 
         def release(build):
             return {"tag_name": f"b{build}", "assets": [{"name": f"llama-b{build}-bin-ubuntu-x64.tar.gz",
-                                                        "digest": "sha256:abc"}]}
+                                                        "size": 20, "digest": "sha256:" + "a" * 64}]}
 
-        with mock.patch.object(M.updates, "github") as github:
+        with mock.patch.object(M.updates, "github") as github, mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(M.updates.platform, "machine", return_value="x86_64"):
             github.side_effect = [[release(latest)], release(tested)]
             self.assertEqual(list(M.updates.llama_release()[1]), [tested, latest])
             self.assertEqual(github.call_args.args[1], f"/tags/b{tested}")
             github.side_effect = [[release(latest)], OSError()]
             self.assertEqual(list(M.updates.llama_release()[1]), [latest])
+
+    def test_partial_nightly_offers_only_a_newer_matching_download(self):
+        w = self.w
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        server = Path(folder.name) / "llama-server"
+        (server.parent / "libggml-cuda.so").write_bytes(b"libcudart.so.13")
+
+        def release(build, backend):
+            name = f"llama-b{build}-bin-ubuntu-{backend}-x64.tar.gz"
+            return {"tag_name": f"b{build}", "assets": [{"name": name, "size": 20, "digest": "sha256:" + "a" * 64}]}
+
+        ready = M.updates.TESTED_LLAMA + 10
+        releases = [release(ready + 1, "cuda-12.8"), release(ready, "cuda-13.5")]
+        with mock.patch.object(M.updates, "github", return_value=releases), mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(M.updates.platform, "machine", return_value="x86_64"), \
+                mock.patch.object(llamacpp, "executable", return_value=str(server)), mock.patch.object(w.background, "run") as worker:
+            for installed in (ready - 1, ready):
+                w.check_llama()
+                worker.call_args.args[1](installed)
+                check, done = worker.call_args.args
+                done(check())
+                self.assertEqual(w.llama_update.isHidden(), installed == ready)
+                self.assertEqual(w.llama_target.currentData(), ready if installed < ready else None)
+                self.assertNotIn("manual", w.llama_status.text())
+                self.assertEqual("Update available" in w.llama_status.text(), installed < ready)
 
     def test_runtime_checks_are_separate_from_studio_updates(self):
         w = self.w
