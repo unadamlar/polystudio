@@ -40,7 +40,7 @@ from chat import Chat  # noqa: E402
 from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING  # noqa: E402
 from installer import (NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, Readme, SetupRun, Welcome,  # noqa: E402
                        data_dir, graphics_cards, interrupt, is_install, managed_root, start_setup)
-from look import ACCENT, AMBER, GREEN, GREY, RED, InstalledModels, ModelList, icon, style  # noqa: E402
+from look import ACCENT, AMBER, GREEN, GREY, RED, InstalledModels, ModelList, RuntimeChanges, RuntimeRow, icon, style  # noqa: E402
 
 
 def installations():
@@ -2579,19 +2579,26 @@ class Manager(QWidget):
         self.update_btn.setVisible(show_update)
         self.app_check_btn.setEnabled(not self.proc and not self.checking and not self.studio_run.running())
         self.check_btn.setEnabled(not busy and not self.runtime_checks)
-        self.retry_strata.setEnabled(not busy)
+        limited = self.llama_retry_at > time.time()
+        self.llama_row.retry.setEnabled(not busy and not limited)
+        self.llama_row.retry.setText(time.strftime("Retry at %H:%M:%S", time.localtime(self.llama_retry_at))
+                                 if limited else "Retry check")
+        self.poly_row.retry.setEnabled(not busy)
+        self.strata_row.retry.setEnabled(not busy)
         self.channel.setEnabled(not busy and not self.checking)
-        self.poly_update.setEnabled(not installing and "poly" not in self.runtime_checks)
+        self.poly_update.setEnabled(not installing and "poly" not in self.runtime_checks and (self.poly_installed or not src))
         for button in (self.llama_update, self.llama_target):
             button.setEnabled(not installing and not src and "llama" not in self.runtime_checks)
         for button in (self.choose_server, self.poly_folder, self.poly_install):
             button.setEnabled(not installing and not src)
-        for button in (self.choose_strata_btn, self.strata_update):
+        for button in (self.choose_strata_action, self.strata_update):
             button.setEnabled(not installing and not src and "strata" not in self.runtime_checks)
-        reason = ("Wait for Strata to finish before starting another update." if self.strata_run.running() else
+        reason = ("Wait for llama.cpp to finish before starting another update." if self.llama_run.running() else
+                  "Wait for Strata to finish before starting another update." if self.strata_run.running() else
+                  "Wait for the PolyStudio update to finish." if self.studio_run.running() else
                   "Wait for downloads to finish before installing or updating." if self.downloading() else
-                  "Stop the server to change installations or update llama.cpp or Strata." if src else
-                  "Wait for the current task to finish before installing or updating." if busy and not (self.llama_run.running() or self.studio_run.running()) else "")
+                  "Wait for the current task to finish before installing or updating." if busy else
+                  "Stop the server to change installations or update llama.cpp or Strata." if src else "")
         self.runtime_note.setText(reason)
         self.runtime_note.setVisible(bool(reason))
         self.remove_btn.setEnabled(bool(c) and not busy)
@@ -2709,70 +2716,65 @@ class Manager(QWidget):
     def runtime_page(self):
         self.runtime_checks = set()
         self.runtime_checked = None
+        self.llama_retry_at = 0
         header = QHBoxLayout()
         header.addWidget(QLabel("Runtimes", objectName="title"), 1)
-        self.check_btn = QPushButton(icon("refresh"), " Check runtime updates")
+        self.check_btn = QPushButton(icon("refresh"), " Check for updates")
         self.check_btn.clicked.connect(self.check_runtimes)
         header.addWidget(self.check_btn)
-        page, layout = pane("center", header,
-                            QLabel("Choose which runtime to use for each model in My models.", objectName="muted"))
+        page, layout = pane("center", header)
+        layout.setContentsMargins(30, 26, 30, 26)
         self.runtime_note = QLabel(wordWrap=True, objectName="badge")
         layout.addWidget(self.runtime_note)
+        self.runtime_groups = {}
+        for title in ("Updates", "Installed", "More runtimes"):
+            group = QWidget()
+            group_layout = QVBoxLayout(group)
+            group_layout.setContentsMargins(0, 16, 0, 0)
+            group_layout.setSpacing(12)
+            group_layout.addWidget(QLabel(title, objectName="runtimeHeading"))
+            panel = QFrame(objectName="runtimeGroup")
+            group_layout.addWidget(panel)
+            rows = QVBoxLayout(panel)
+            rows.setContentsMargins(0, 0, 0, 0)
+            rows.setSpacing(0)
+            self.runtime_groups[title] = group, rows
+            layout.addWidget(group)
 
-        def section(name, *actions):
-            layout.addSpacing(6)
-            layout.addWidget(rule())
-            title = QHBoxLayout()
-            title.addWidget(QLabel(name, objectName="blanktitle"))
-            status = QLabel("Checking…", wordWrap=True, textFormat=Qt.TextFormat.RichText)
-            title.addWidget(status, 1)
-            layout.addLayout(title)
-            versions = QLabel(objectName="muted", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
-            layout.addWidget(versions)
-            detail = QLabel(objectName="file", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
-            detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            layout.addWidget(detail)
-            row = QHBoxLayout()
-            for action in actions:
-                row.addWidget(action)
-            row.addStretch()
-            layout.addLayout(row)
-            return status, versions, detail
-
+        self.checked_server = llamacpp.executable()
+        self.llama_changes = RuntimeChanges("release")
         self.llama_target = QComboBox(accessibleName="llama.cpp version to install")
+        self.llama_target.currentIndexChanged.connect(self.show_llama_changes)
         self.llama_target.hide()
-        self.llama_update = QPushButton("Update llama.cpp…", objectName="primary")
+        self.llama_update = QPushButton(objectName="runtimeAction")
         self.llama_update.clicked.connect(self.update_llama)
         self.llama_update.hide()
-        self.choose_server = QPushButton("Choose llama-server…")
-        self.choose_server.clicked.connect(self.choose_llama)
-        releases = QPushButton("View releases on GitHub ↗", objectName="linkbtn")
-        releases.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://github.com/ggml-org/llama.cpp/releases")))
-        self.llama_status, self.llama_versions, self.server_path = section(
-            "llama.cpp", self.llama_target, self.llama_update, self.choose_server, releases)
         self.llama_run = SetupRun(self.setup_log)
         self.llama_run.hide()
-        layout.addWidget(self.llama_run)
+        self.llama_row = RuntimeRow("llama.cpp", self.check_llama, self.llama_update, changes=self.llama_changes,
+                                    target=self.llama_target, progress=self.llama_run)
+        self.choose_server = self.llama_row.menu.addAction("Choose llama-server…", self.choose_llama)
+        self.llama_row.menu.addAction("View releases on GitHub ↗", lambda: QDesktopServices.openUrl(
+            QUrl("https://github.com/ggml-org/llama.cpp/releases")))
 
-        self.poly_update = QPushButton("Update PolyStrata")
+        self.poly_installed = is_install(ROOT)
         self.poly_retry = False
-        self.poly_update.clicked.connect(self.update_polystrata)
-        self.poly_folder = QPushButton("Choose PolyStrata folder…")
+        self.poly_changes = RuntimeChanges("commit")
+        self.poly_update = QPushButton("Update…" if self.poly_installed else "Install…", objectName="runtimeAction")
+        self.poly_update.clicked.connect(self.update_polystrata if self.poly_installed else self.install_managed)
+        self.poly_row = RuntimeRow("PolyStrata", self.check_poly, self.poly_update, changes=self.poly_changes)
+        self.poly_update.setVisible(not self.poly_installed)
+        managed = managed_root()
+        self.poly_install = self.poly_row.menu.addAction("Install separate copy…", self.install_managed)
+        self.poly_install.setVisible(self.poly_installed and not (managed and is_install(managed)))
 
         def browse():
             self.switch_installation(Welcome.existing(self))
 
-        installed = is_install(ROOT)
-        self.poly_install = QPushButton("Install separate copy…" if installed else "Install PolyStrata…")
-        self.poly_install.clicked.connect(self.install_managed)
-        managed = managed_root()
-        self.poly_install.setVisible(not managed or not is_install(managed))
-        self.poly_update.hide()
         roots = list(installations())
         if len(roots) > 1:
-            self.poly_folder.setText("Switch installation")
-            menu = QMenu(self.poly_folder)
-            self.poly_folder.setMenu(menu)
+            menu = self.poly_row.menu.addMenu("Switch installation")
+            self.poly_folder = menu.menuAction()
             for root in roots:
                 name = "Studio-managed" if root == managed else "Existing"
                 action = menu.addAction(f"{name} · {str(root).replace('&', '&&')}",
@@ -2782,41 +2784,37 @@ class Manager(QWidget):
             menu.addSeparator()
             menu.addAction("Choose PolyStrata folder…", browse)
         else:
-            self.poly_folder.clicked.connect(browse)
-        self.poly_status, self.poly_versions, folder = section(
-            "PolyStrata", self.poly_update, self.poly_install, self.poly_folder)
+            self.poly_folder = self.poly_row.menu.addAction("Choose PolyStrata folder…", browse)
         self.poly_latest = None
-        self.poly_tested = f"Tested with PolyStudio · {updates.TESTED_POLY or 'No version recorded'}"
-        self.poly_versions.setText(self.poly_tested)
-        folder.setText(str(ROOT) if installed else "Choose an existing folder or install a copy managed by PolyStudio.")
-        folder.setToolTip(f"Model folder · {data_dir(ROOT)}")
-        if not installed:
-            self.poly_status.setText("Not installed")
+        if self.poly_installed:
+            self.poly_row.path.setText(str(ROOT))
+            self.poly_row.path.setToolTip(f"Model folder · {data_dir(ROOT)}")
+        else:
+            self.poly_row.status.setText("Not installed")
+            self.poly_row.versions.setText("Choose an existing folder or install a copy managed by PolyStudio.")
 
-        self.strata_update = QPushButton("Install Strata", objectName="primary")
-        self.strata_update.clicked.connect(self.update_strata)
-        self.choose_strata_btn = QPushButton("Use existing Terminal…")
-        self.choose_strata_btn.clicked.connect(self.choose_strata)
-        self.retry_strata = QPushButton("Retry check", objectName="primary", accessibleName="Retry Strata update check")
-        self.retry_strata.clicked.connect(self.refresh_strata)
-        self.retry_strata.hide()
-        self.strata_status, self.strata_note, self.strata_path = section(
-            "Strata", self.retry_strata, self.strata_update, self.choose_strata_btn)
         self.strata_cards = ""
-        self.strata_asset = self.checked_strata = None
+        self.strata_asset = None
+        self.checked_strata = strata.executable()
+        self.strata_update = QPushButton(objectName="runtimeAction")
+        self.strata_update.hide()
+        self.strata_update.clicked.connect(self.update_strata)
         self.strata_run = SetupRun(self.setup_log)
         self.strata_run.hide()
         self.strata_run.finished.connect(self.strata_updated)
-        layout.addWidget(self.strata_run)
+        self.strata_row = RuntimeRow("Strata", self.refresh_strata, self.strata_update, progress=self.strata_run)
+        self.choose_strata_action = self.strata_row.menu.addAction("Use existing Terminal…", self.choose_strata)
+        self.group_runtimes()
 
         activity = QPlainTextEdit(readOnly=True, accessibleName="Activity")
         activity.setDocument(self.setup_log.document())
         activity.setFont(self.setup_log.font())
-        log = QLabel("Activity", objectName="caption")
+        log = QPushButton(icon("right"), " Activity", objectName="flat", checkable=True)
         log.hide()
         activity.hide()
+        log.toggled.connect(activity.setVisible)
+        log.toggled.connect(lambda opened: log.setIcon(icon("down" if opened else "right")))
         activity.textChanged.connect(lambda: log.setVisible(not activity.document().isEmpty()))
-        activity.textChanged.connect(lambda: activity.setVisible(not activity.document().isEmpty()))
         activity.textChanged.connect(lambda: activity.moveCursor(QTextCursor.MoveOperation.End))
         layout.addWidget(log)
         layout.addWidget(activity)
@@ -2825,28 +2823,51 @@ class Manager(QWidget):
         scroll.setWidget(page)
         return scroll
 
+    def group_runtimes(self):
+        # Keep rows in place until the checks settle, regardless of response order.
+        if self.runtime_checks:
+            return
+        positions = dict.fromkeys(self.runtime_groups, 0)
+        for row, installed, button in ((self.llama_row, self.checked_server, self.llama_update),
+                                       (self.poly_row, self.poly_installed, self.poly_update),
+                                       (self.strata_row, self.checked_strata, self.strata_update)):
+            title = "Installed" if installed else "More runtimes"
+            if installed and not button.isHidden() and row.retry.isHidden():
+                title = "Updates"
+            _, rows = self.runtime_groups[title]
+            index = positions[title]
+            if rows.indexOf(row) != index:
+                rows.insertWidget(index, row)
+                row.show()
+            row.divider.setVisible(index > 0)
+            positions[title] += 1
+        for title, (group, _) in self.runtime_groups.items():
+            group.setVisible(positions[title] > 0)
+
     def refresh_strata(self):
         if "strata" in self.runtime_checks or self.strata_run.running():
             return
         self.strata_asset = None
         self.strata_update.hide()
-        self.retry_strata.hide()
-        self.strata_path.clear()
-        self.strata_note.clear()
+        self.strata_row.retry.hide()
+        self.strata_row.path.clear()
+        self.strata_row.versions.clear()
         target = strata.target()
-        self.choose_strata_btn.setVisible(bool(target))
+        self.choose_strata_action.setVisible(bool(target))
         if not target:
-            self.strata_status.setText("Unavailable")
-            self.strata_note.setText("Strata requires Apple silicon. Use llama.cpp on this Mac." if sys.platform == "darwin"
-                                     else "Strata does not support this platform. Try llama.cpp.")
+            self.checked_strata = None
+            self.strata_row.status.setText("Requires Apple silicon" if sys.platform == "darwin" else "Unavailable on this platform")
+            self.strata_row.more.hide()
+            self.group_runtimes()
             return
+        self.strata_row.more.show()
         exe = strata.executable()
         if self.checked_strata != exe:
             self.strata_report = None
         self.checked_strata = exe
         self.runtime_checks.add("strata")
-        self.strata_status.setText("Checking…")
-        self.strata_path.setText(exe)
+        self.strata_row.status.setText("Checking…")
+        self.strata_row.path.setText(exe)
         self.update_buttons()
 
         def detect():
@@ -2855,8 +2876,8 @@ class Manager(QWidget):
         def detected(result):
             cards, version = result if not isinstance(result, Exception) else ("", "")
             self.strata_cards = cards
-            self.strata_note.setText(cards or ("Checking your GPU…" if exe else "Strata will check your GPU during installation."))
-            update_status(self.strata_status, version or ("Version unknown" if exe else "Not installed"), "Checking…")
+            self.strata_row.versions.setText(cards or ("Checking your GPU…" if exe else "Strata will check your GPU during installation."))
+            self.strata_row.status.setText(f"{version} · Checking…" if version else "Checking…")
             self.background.run(lambda: strata.check(exe) if version else updates.strata_package(target),
                                 lambda report: self.strata_checked(exe, version, report))
 
@@ -2867,13 +2888,13 @@ class Manager(QWidget):
         if exe != strata.executable():
             return self.refresh_strata()
         self.checked_strata = exe
-        self.strata_path.setText(exe)
-        self.retry_strata.setVisible(isinstance(report, Exception))
-        self.strata_update.setText("Reinstall Strata" if exe else "Install Strata")
+        self.strata_row.path.setText(exe)
+        self.strata_row.retry.setVisible(isinstance(report, Exception))
+        self.strata_update.setText("Reinstall" if exe else "Install")
         if isinstance(report, Exception):
             self.strata_report = None
             status = "Couldn’t check for updates" if version else "Download unavailable"
-            self.strata_note.setText(" · ".join(filter(None, (self.strata_cards, str(report)))))
+            self.strata_row.versions.setText(" · ".join(filter(None, (self.strata_cards, str(report)))))
             self.strata_update.setVisible(bool(version))
         elif not version:
             self.strata_asset = report
@@ -2882,14 +2903,15 @@ class Manager(QWidget):
         else:
             self.strata_report = report
             status, note, pending = strata.update_info(report)
-            self.strata_note.setText(" · ".join(filter(None, (self.strata_cards, note))))
-            self.strata_update.setText("Update Strata")
+            self.strata_row.versions.setText(" · ".join(filter(None, (self.strata_cards, note))))
+            self.strata_update.setText("Update")
             self.strata_update.setVisible(pending)
             if self.cur in self.cards:
                 self.show_profiles()
             if self.discover.selected():
                 self.discover.size_changed(self.discover.sizes.currentItem())
-        update_status(self.strata_status, version or ("Version unknown" if exe else "Not installed"), status)
+        self.strata_row.status.setText(f"{version} · {status}" if version else status)
+        self.group_runtimes()
         self.update_buttons()
 
     def update_strata(self):
@@ -2899,7 +2921,7 @@ class Manager(QWidget):
             return self.refresh_strata()
         self.strata_update.hide()
         if self.strata_report:
-            self.strata_status.setText("Updating…")
+            self.strata_row.status.setText("Updating…")
             self.strata_run.update_strata(self.checked_strata, self.strata_report)
             self.update_buttons()
             return
@@ -2922,7 +2944,7 @@ class Manager(QWidget):
                 self.import_gguf(imported, "Strata")
 
         self.strata_update.hide()
-        self.strata_status.setText("Installing…")
+        self.strata_row.status.setText("Installing…")
         prepare = functools.partial(updates.install_strata, folder, asset=self.strata_asset)
         self.fetch_release(self.strata_run, "Strata", prepare, finished)
 
@@ -3051,84 +3073,109 @@ class Manager(QWidget):
         if not is_install(ROOT) or "poly" in self.runtime_checks:
             return
         self.runtime_checks.add("poly")
+        self.poly_row.retry.hide()
         self.poly_update.hide()
+        self.poly_changes.set_changes([])
         self.poly_latest = None
-        self.poly_versions.setText(self.poly_tested)
-        self.poly_status.setText("Checking…")
+        self.poly_row.versions.clear()
+        self.poly_row.status.setText("Checking…")
         self.update_buttons()
         root = ROOT
 
         def installed(version):
             local = version if isinstance(version, str) and version else "Version unknown"
-            update_status(self.poly_status, local, "Checking…")
+            self.poly_row.status.setText(f"{local} · Checking…")
+            self.poly_row.versions.setText(f"Installed · {local}")
 
             def checked(result):
                 self.runtime_checks.discard("poly")
                 if isinstance(result, Exception):
-                    status = "Couldn’t check for updates"
+                    status = f"{local} · Couldn’t check for updates"
+                    self.poly_row.retry.setVisible(not self.poly_retry)
                 else:
-                    status, self.poly_latest = result
+                    status, self.poly_latest, changes = result
+                    self.poly_changes.set_changes(changes)
                     if self.poly_latest:
                         latest = self.poly_latest if self.poly_latest.startswith("v") else f"commit {self.poly_latest[:9]}"
-                        self.poly_versions.setText(f"{self.poly_tested}      Latest · {latest}")
+                        self.poly_row.versions.setText(f"Installed · {local}      Latest · {latest}")
+                        if self.poly_latest != updates.TESTED_POLY:
+                            status += " · Not verified with PolyStudio"
                 if self.poly_retry:
                     status = "Update incomplete · See Activity"
-                update_status(self.poly_status, local, status)
-                self.poly_update.setVisible(self.poly_retry or status.startswith("Update available"))
+                self.poly_update.setText("Retry setup" if self.poly_retry else "Update…")
+                self.poly_row.status.setText(status)
+                self.poly_update.setVisible(self.poly_retry or bool(self.poly_latest))
+                self.group_runtimes()
                 self.update_buttons()
 
             self.background.run(lambda: updates.poly_status(root), checked)
 
         self.background.run(lambda: updates.poly_version(root), installed)
 
+    def show_llama_changes(self):
+        target = self.llama_target.currentData()
+        if not target or not self.checked_server or target not in self.llama_titles:
+            self.llama_changes.set_changes([])
+            return
+        self.llama_changes.set_changes([(f"b{v}", title) for v, title in self.llama_titles.items() if v <= target])
+
     def check_llama(self):
         exe = llamacpp.executable()
         self.checked_server = exe
-        self.server_path.setText(exe or "Choose an existing llama-server or install a build for this computer.")
+        self.llama_row.retry.hide()
+        self.llama_row.path.setText(exe or "Choose an existing llama-server or install a build for this computer.")
         self.llama_update.hide()
         self.llama_target.clear()
         self.llama_target.hide()
+        self.llama_row.status.show()
         tested = f"Tested with PolyStudio · b{updates.TESTED_LLAMA} ({updates.LLAMA_TEST_SCOPE})"
-        self.llama_versions.setText(tested)
+        self.llama_row.versions.setText(tested)
         self.runtime_checks.add("llama")
-        self.llama_status.setText("Checking…")
+        self.llama_row.status.setText("Checking…")
         self.update_buttons()
 
         def installed(build):
             if exe != self.checked_server:
                 return
             local = f"b{build}" if isinstance(build, int) else "Version unknown" if exe else "Not installed"
-            update_status(self.llama_status, local, "Checking…")
+            self.llama_row.status.setText(f"{local} · Checking…")
 
             def checked(result):
                 if exe != self.checked_server:
                     return
                 self.runtime_checks.discard("llama")
                 if isinstance(result, Exception):
-                    status = "Couldn’t check for updates"
+                    self.llama_retry_at = updates.github_retry_at(result)
+                if result is None or isinstance(result, Exception):
+                    status = "GitHub rate limit reached" if self.llama_retry_at else "Couldn’t check for updates"
+                    self.llama_row.retry.show()
                 else:
-                    latest, self.llama_choices = result
+                    latest, self.llama_choices, self.llama_titles = result
                     status = "Up to date" if build == latest else ""
                     warning = "" if latest == updates.TESTED_LLAMA else " (untested)"
-                    self.llama_versions.setText(f"{tested}      Latest nightly · b{latest}{warning}")
+                    self.llama_row.versions.setText(f"{tested}      Latest nightly · b{latest}{warning}")
                     for version in self.llama_choices:
                         if not exe or (isinstance(build, int) and version > build):
-                            label = "Tested" if version == updates.TESTED_LLAMA else "Latest available"
-                            self.llama_target.addItem(f"b{version} · {label}", version)
+                            label = "Tested" if version == updates.TESTED_LLAMA else "Untested nightly"
+                            prefix = f"{local} → " if exe else ""
+                            self.llama_target.addItem(f"{prefix}b{version} · {label}", version)
                     if self.llama_target.count():
-                        if exe:
-                            status = "Update available"
-                            if self.llama_target.count() == 1:
-                                status += f" · b{self.llama_target.currentData()}"
+                        self.llama_row.status.setText(self.llama_target.currentText())
+                        self.llama_row.status.setVisible(self.llama_target.count() == 1)
                         self.llama_target.setVisible(self.llama_target.count() > 1)
-                        self.llama_update.setText("Update llama.cpp…" if exe else "Install llama.cpp…")
+                        self.llama_update.setText("Update…" if exe else "Install…")
                         self.llama_update.show()
                     elif not exe or (isinstance(build, int) and latest > build):
                         status = "No matching download yet"
-                update_status(self.llama_status, local, status)
+                if not self.llama_target.count():
+                    self.llama_row.status.setText(f"{local} · {status}" if status else local)
+                self.group_runtimes()
                 self.update_buttons()
 
-            self.background.run(lambda: updates.llama_release(build if isinstance(build, int) else None, exe), checked)
+            if self.llama_retry_at > time.time():
+                checked(None)
+            else:
+                self.background.run(lambda: updates.llama_release(build if isinstance(build, int) else None, exe), checked)
 
         if exe:
             self.background.run(lambda: updates.llama_build(exe), installed)
@@ -3143,7 +3190,7 @@ class Manager(QWidget):
                   for name, a in choices.items()]
         dialog = QInputDialog(self)
         dialog.finished.connect(dialog.deleteLater)
-        dialog.setWindowTitle(self.llama_update.text().rstrip("…"))
+        dialog.setWindowTitle("Update llama.cpp" if exe else "Install llama.cpp")
         warning = "" if build == updates.TESTED_LLAMA else "This nightly hasn’t been tested with PolyStudio.\n"
         dialog.setLabelText(f"{warning}Choose a llama.cpp b{build} build for your hardware.\n"
                             "PolyStudio will keep the previous files and use the new server.")
@@ -3313,7 +3360,7 @@ class Manager(QWidget):
         warning = "" if self.poly_latest and self.poly_latest == updates.TESTED_POLY else (
             "\nCompatibility with this PolyStrata update hasn’t been verified.")
         if self.before_setup(f"Update PolyStrata in {ROOT}?{warning}"):
-            self.poly_status.setText("Updating…")
+            self.poly_row.status.setText("Updating…")
             self.run("setup", ["--update"], "Update PolyStrata", then=after)
 
     def download_studio(self, tag, asset):

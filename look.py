@@ -17,11 +17,16 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
+    QHBoxLayout,
+    QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
+    QSizePolicy,
     QStyle,
     QStyledItemDelegate,
+    QVBoxLayout,
 )
 
 ACCENT = "#ff783e"
@@ -36,6 +41,7 @@ def icon(name, colour="#c4c6c7"):
         "benchmark": "M3 19a10 10 0 1 1 18 0M12 14l5-6M5 14h1M12 6v1M18 14h1",
         "refresh": "M20 10a8 8 0 1 0-1 7M20 4v6h-6",
         "runtime": "M5 5h14v14H5z M9 9h6v6H9z M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3",
+        "commit": "M2 12h5m10 0h5M7 12a5 5 0 1 0 10 0a5 5 0 1 0-10 0",
         "update": "M12 21V8m-5 5 5-5 5 5M4 3h16",
         "remove": "M4 12h16",
         "start": "M6 4v16l13-8z",
@@ -78,6 +84,16 @@ QFrame#sidebar, QFrame#top { background: #141617; }
 QFrame#sidebar { border-right: 1px solid #343638; }
 QFrame#top { border-bottom: 1px solid #343638; }
 QFrame#panel { background: #202223; }
+QFrame#runtimeGroup { background: #222425; border: 1px solid #383b3c; border-radius: 9px; }
+QLabel#runtimeHeading { font-size: 11pt; font-weight: 600; color: #cccece; }
+QLabel#runtimeName { font-size: 12pt; font-weight: 650; color: #f3f1ea; }
+QPushButton#runtimeAction { min-width: 64px; }
+QPushButton#runtimeMore { border: none; background: transparent; padding: 1px 5px; font-size: 15pt; color: #bec2c3; }
+QPushButton#runtimeMore:hover, QPushButton#runtimeMore:focus { background: #393b3e; }
+QPushButton#runtimeMore::menu-indicator { image: none; width: 0; }
+QFrame#runtimeGroup QPushButton#linkbtn { font-size: 10pt; padding: 5px 1px; color: #ffa171; }
+QFrame#incoming { background: #232627; border: 1px solid #373b3c; border-radius: 6px; }
+QFrame#incoming QPushButton#linkbtn { padding: 2px 3px; margin-left: 23px; color: #ffab80; }
 QFrame#rule { background: #37393a; max-height: 1px; min-height: 1px; }
 QDialog, QMessageBox, QFileDialog, QMenu { background: #242627; }
 QMenu { border: 1px solid #444649; padding: 4px; }
@@ -201,6 +217,137 @@ QToolTip { background: #2c2e30; color: #eeece7; border: 1px solid #595c5e; paddi
 """.replace("ACCENT", ACCENT).replace("GREEN", GREEN).replace("AMBER", AMBER).replace("RED", RED) \
         .replace("MONO", QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()) \
         .replace("ASSETS", cache.as_posix())
+
+
+def runtime_badge(name):
+    fg, bg, path = {
+        "llama.cpp": ("#9bd4c8", "#243c38", "M10 19v-7l-4-4V3l4 4 4-4v7l4 3v6M6 13h8M6 13v6M6 16h12"),
+        "PolyStrata": ("#ffa16f", "#432f26", "M3 8l9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"),
+        "Strata": ("#bcaaf3", "#332e43", "M4 5h16v14H4zM7 9l3 3-3 3M13 15h4"),
+    }[name]
+    pix = QPixmap()
+    pix.loadFromData(f'<svg xmlns="http://www.w3.org/2000/svg" width="88" height="88" viewBox="0 0 40 40">'
+                     f'<rect width="40" height="40" rx="9" fill="{bg}"/>'
+                     f'<path transform="translate(8 8)" d="{path}" stroke="{fg}" stroke-width="1.7" '
+                     'stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'.encode())
+    pix.setDevicePixelRatio(2)
+    badge = QLabel()
+    badge.setPixmap(pix)
+    return badge
+
+
+class RuntimeRow(QFrame):
+    def __init__(self, name, check, action, *, changes=None, target=None, progress=None):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.divider = QFrame(objectName="rule")
+        layout.addWidget(self.divider)
+        content = QVBoxLayout()
+        content.setContentsMargins(20, 21, 16, 21)
+        content.setSpacing(16)
+        layout.addLayout(content)
+        line = QHBoxLayout()
+        line.setSpacing(16)
+        line.addWidget(runtime_badge(name))
+        desc = QVBoxLayout()
+        desc.setSpacing(6)
+        desc.addWidget(QLabel(name, objectName="runtimeName"))
+        self.status = QLabel("Checking…", objectName="muted", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        desc.addWidget(self.status)
+        if target is not None:
+            desc.addWidget(target, 0, Qt.AlignmentFlag.AlignLeft)
+        line.addLayout(desc, 1)
+        if changes:
+            changes.button.setAccessibleName(f"Show or hide {name} changes")
+            line.addWidget(changes.button)
+        self.retry = QPushButton("Retry check", objectName="primary", accessibleName=f"Retry {name} update check")
+        self.retry.clicked.connect(check)
+        self.retry.hide()
+        line.addWidget(self.retry)
+        line.addWidget(action)
+        self.more = QPushButton("⋯", objectName="runtimeMore", accessibleName=f"More options for {name}",
+                                cursor=Qt.CursorShape.PointingHandCursor)
+        self.more.setFixedSize(30, 32)
+        self.menu = QMenu(self.more)
+        self.more.setMenu(self.menu)
+        line.addWidget(self.more)
+        content.addLayout(line)
+
+        details = QFrame()
+        info = QVBoxLayout(details)
+        info.setContentsMargins(60, 0, 4, 0)
+        self.versions = QLabel(objectName="muted", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.path = QLabel(objectName="file", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        for label in (self.versions, self.path):
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            info.addWidget(label)
+        content.addWidget(details)
+        details.hide()
+        toggle = self.menu.addAction("Installation details")
+        toggle.setCheckable(True)
+        toggle.toggled.connect(details.setVisible)
+        self.menu.addSeparator()
+        for extra in (changes, progress):
+            if extra is not None:
+                content.addWidget(extra)
+
+
+class RuntimeChanges(QFrame):
+    def __init__(self, kind):
+        super().__init__(objectName="incoming")
+        self.kind = kind
+        self.button = QPushButton("See changes", objectName="linkbtn", checkable=True,
+                                  cursor=Qt.CursorShape.PointingHandCursor)
+        self.button.toggled.connect(self.toggle)
+        self.button.hide()
+        self.stack = QVBoxLayout(self)
+        self.stack.setContentsMargins(12, 9, 12, 9)
+        self.stack.setSpacing(9)
+        self.more = QPushButton(objectName="linkbtn", cursor=Qt.CursorShape.PointingHandCursor)
+        self.more.clicked.connect(self.append_rows)
+        self.stack.addWidget(self.more, 0, Qt.AlignmentFlag.AlignLeft)
+        self.hide()
+
+    def set_changes(self, changes):
+        self.changes = changes
+        self.button.setVisible(bool(changes))
+        if not changes:
+            self.button.setChecked(False)
+        while self.stack.count() > 1:
+            row = self.stack.takeAt(0).widget()
+            row.hide()
+            row.deleteLater()
+        self.shown = 0
+        if self.button.isChecked():
+            self.append_rows()
+
+    def toggle(self, opened):
+        self.button.setText("Hide changes" if opened else "See changes")
+        if opened and not self.shown:
+            self.append_rows()
+        self.setVisible(opened)
+
+    def append_rows(self):
+        for ref, subject in self.changes[self.shown:self.shown + 50]:
+            line = QFrame()
+            row = QHBoxLayout(line)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(10)
+            mark = QLabel()
+            mark.setPixmap(icon("commit").pixmap(16, 16))
+            row.addWidget(mark)
+            title = QLabel(subject, wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+            title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            row.addWidget(title, 1)
+            row.addWidget(QLabel(ref, objectName="file"))
+            self.stack.insertWidget(self.shown, line)
+            self.shown += 1
+        n = min(50, len(self.changes) - self.shown)
+        self.more.setVisible(n > 0)
+        self.more.setText(f"Show {n} more {self.kind}{'s' if n != 1 else ''}")
 
 
 class ModelList(QStyledItemDelegate):

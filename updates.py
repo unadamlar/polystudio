@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -30,6 +31,19 @@ def github(repo, endpoint):
                                  headers={"User-Agent": "PolyStudio"})
     with urllib.request.urlopen(req, timeout=20) as response:
         return json.load(response)
+
+
+def github_retry_at(error):
+    if not isinstance(error, urllib.error.HTTPError) or error.code not in (403, 429):
+        return 0
+    headers = error.headers or {}
+    delay = headers.get("Retry-After", "")
+    if delay.isdecimal():
+        return time.time() + int(delay)
+    if error.code == 429 or headers.get("X-RateLimit-Remaining") == "0":
+        reset = headers.get("X-RateLimit-Reset", "")
+        return int(reset) if reset.isdecimal() else time.time() + 60
+    return 0
 
 
 def git(folder, *args):
@@ -238,21 +252,34 @@ def poly_version(root):
 
 def poly_status(root):
     if not (root / ".git").exists():
-        return "Manual updates only", None
-    if not git(root, "branch", "--show-current"):
+        return "Manual updates only", None, []
+    branch = git(root, "branch", "--show-current")
+    if not branch:
         # Setup follows stable PolyStrata tags for detached release checkouts.
         pattern = re.compile(r"v(\d+)\.(\d+)\.(\d+)-poly\.(\d+)")
         current = pattern.fullmatch(version(root))
         if not current:
-            return "No update branch configured", None
+            return "No update branch configured", None, []
         git(root, "fetch", "-q", "--tags", "origin")
         tags = git(root, "tag", "--list", "v*-poly.*").splitlines()
         latest, tag = max((tuple(map(int, m.groups())), t) for t in tags if (m := pattern.fullmatch(t)))
-        return ("Update available" if latest > tuple(map(int, current.groups())) else "Up to date"), tag
-    git(root, "fetch", "-q")
-    n = int(git(root, "rev-list", "--count", "HEAD..@{u}"))
-    status = f"Update available · {n} new commit{'s' if n != 1 else ''}" if n else "Up to date"
-    return status, git(root, "rev-parse", "@{u}")
+        if latest <= tuple(map(int, current.groups())):
+            return f"{current[0]} · Up to date", None, []
+        target = tag
+    else:
+        git(root, "fetch", "-q")
+        target = git(root, "rev-parse", "@{u}")
+    log = git(root, "log", "--no-show-signature", "--format=%h %s", f"HEAD..{target}")
+    changes = []
+    for line in log.splitlines():
+        sha, _, title = line.partition(" ")
+        changes.append((sha, title or "(no subject)"))
+    n = len(changes)
+    if not branch:
+        return f"{current[0]} → {target}", target, changes
+    if n:
+        return f"{branch} · {n} new commit{'s' if n != 1 else ''}", target, changes
+    return f"{branch} · Up to date", None, []
 
 
 def llama_build(exe):
@@ -261,6 +288,15 @@ def llama_build(exe):
     # Recent servers print the semantic version first. Older ones print just the build.
     match = re.search(r"^version:\s*(?:[^\n]*?\(build\s+|b?)(\d+)\b(?!\.)", result.stdout + "\n" + result.stderr, re.MULTILINE | re.IGNORECASE)
     return int(match[1]) if match and int(match[1]) else None
+
+
+def llama_title(release):
+    name = (release.get("name") or "").strip()
+    if name and name != release["tag_name"]:
+        return name
+    # Numbered builds put the change title first, before commit details and download links.
+    match = re.search(r"<details(?: open)?>\s*([^\s<][^\r\n]*)", release.get("body") or "")
+    return match[1].strip() if match else ""
 
 
 def llama_release(installed=None, exe=None):
@@ -286,7 +322,9 @@ def llama_release(installed=None, exe=None):
         packages = llama_packages(version, builds[version]["assets"])
         if any(name.startswith(backend) for name in packages):
             choices[version] = packages
-    return build, dict(sorted(choices.items()))
+    titles = {v: title for v in sorted(builds, reverse=True)
+              if v > (installed or 0) and (title := llama_title(builds[v]))}
+    return build, dict(sorted(choices.items())), titles
 
 
 def llama_packages(build, assets):

@@ -8,7 +8,7 @@ In **My models**, choose a runtime under the model name. Use **Add runtime…** 
 
 ### Strata
 
-Choose **Runtimes → Install Strata** on Windows x64, Linux x64 or an Apple silicon Mac. Studio verifies the download and saves Strata Terminal for your account without changing your PATH. If you already have Terminal, Studio can detect it or you can select **Use existing Terminal…**. On Intel Macs, use llama.cpp.
+Choose **Runtimes → Strata → Install** on Windows x64, Linux x64 or an Apple silicon Mac. Studio verifies the download and saves Strata Terminal for your account without changing your PATH. If you already have Terminal, Studio can detect it or you can select **⋯ → Use existing Terminal…**. On Intel Macs, use llama.cpp.
 
 Strata checks your GPU and driver and automatically downloads the matching engine on first use. Import a supported GGUF or the main `.strata` file of a native pack. Keep the companion files alongside it.
 
@@ -20,7 +20,7 @@ Studio saves settings under `$XDG_CONFIG_HOME/polystudio/strata/` on Linux. Each
 
 ### llama.cpp
 
-Use **Runtimes → Choose llama-server…** if the executable is outside your PATH. Keep the libraries from the same release alongside the executable. You can also install and update llama.cpp from this page.
+Use **Runtimes → llama.cpp → ⋯ → Choose llama-server…** if the executable is outside your PATH. Keep the libraries from the same release alongside the executable. You can also install and update llama.cpp from this page.
 
 New llama.cpp configurations use `127.0.0.1:8081` by default. For vision models, select a matching local mmproj file under **Pictures**. Settings live under `$XDG_CONFIG_HOME/polystudio/llama.cpp/` on Linux, separate from the model files. If you have an older PolyStrata Studio installation, your PolyStrata settings, model order and benchmark history stay in place.
 
@@ -150,11 +150,15 @@ If none is found, Studio opens without PolyStrata. You can add it later under **
 
 ## Updates
 
-Open **Runtimes** to see installed versions and available updates. **Check runtime updates** refreshes all three runtimes without installing anything.
+Open **Runtimes** to see **Updates** first, followed by **Installed** and **More runtimes**. Empty groups stay hidden. **Check for updates** refreshes all three runtimes without installing anything.
 
-- **Strata** checks its signed release feed. Choose **Update Strata** to update Terminal and installed engines together.
-- **llama.cpp** shows the latest nightly on GitHub. While packages are uploading, Studio offers the newest available update for your platform and detected backend. When both are available as upgrades or new installs, the tested build is selected by default. Choose **Latest available** to try a newer nightly. Studio warns before downloading an untested build. Stop the server, choose **Update llama.cpp** and confirm the build for your hardware. For CUDA builds, the download size includes the matching runtime libraries when supplied by llama.cpp. Studio checks the downloads and starts the new executable to verify its version before selecting it. The previous installation stays in place. Use **Choose llama-server…** to switch back or use a custom build.
-- **PolyStrata** shows the checkout version and the engine version when available. Studio checks the selected branch for new commits or a fixed release tag for a newer stable tag. **Update PolyStrata** runs setup for the installation shown. Studio warns when compatibility is unverified and asks before stopping a running PolyStrata model.
+Use **⋯ → Installation details** to see versions and paths. The same menu lets you choose an existing installation. If a check fails, choose **Retry check** on that runtime. When GitHub limits checks, the button shows the local time you can retry.
+
+Choose **See changes** beside an available update to see incoming PolyStrata commit titles or recent llama.cpp release titles up to the selected build. The llama.cpp preview uses the six most recent GitHub releases plus the tested build when available, so older changes may be missing.
+
+- **Strata** checks its signed release feed. Choose **Update** to update Terminal and installed engines together.
+- **llama.cpp** shows the selected build. Find the latest GitHub nightly under **Installation details**. While packages are uploading, Studio offers the newest available update for your platform and detected backend. When both are available as upgrades or new installs, the tested build is selected by default. Choose **Untested nightly** to try a newer build. Studio warns before downloading an untested build. Stop the server, choose **Update…** and confirm the build for your hardware. For CUDA builds, the download size includes the matching runtime libraries when supplied by llama.cpp. Studio checks the downloads and starts the new executable to verify its version before selecting it. The previous installation stays in place. Use **⋯ → Choose llama-server…** to switch back or use a custom build.
+- **PolyStrata** shows the branch and incoming commit count or the release tags. **Installation details** includes the engine version when available. Studio checks the selected branch for new commits or a fixed release tag for a newer stable tag. **Update…** runs setup for the installation shown. Studio warns when compatibility is unverified and asks before stopping a running PolyStrata model.
 
 Click the **PolyStudio version** at the bottom of the sidebar to check for app updates. PolyStudio checks GitHub for stable releases at startup and once an hour. Read the release notes under the available version, then choose **Update PolyStudio** to download the matching package. Studio verifies its size and SHA-256 checksum against GitHub and asks before installing and restarting. If you decline, Studio discards the download. Packaged installs use public downloads and require no Git installation or GitHub account. Version 0.1.0 needs one manual upgrade.
 

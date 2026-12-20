@@ -19,9 +19,9 @@ Windows and macOS builds include Python and the app dependencies. Both are unsig
 ## Run your first model
 
 1. Open **Runtimes** and set up one runtime.
-   - **llama.cpp** — Choose **Install llama.cpp** and pick a build for your hardware. In PolyStudio 0.1.0, extract a [llama.cpp build](https://github.com/ggml-org/llama.cpp/releases) first. Use **Choose llama-server…** to select an existing executable. PolyStudio also looks on your `PATH`.
-   - **PolyStrata** — Choose **Install PolyStrata…** or select an existing installation. Its catalog recommends model sizes based on your hardware.
-   - **Strata** — Choose **Install Strata** on Windows x64, Linux x64 or an Apple silicon Mac. Studio detects your hardware. Strata downloads the matching engine when you start your first model.
+   - **llama.cpp** — Choose **Install…** and pick a build for your hardware. In PolyStudio 0.1.0, extract a [llama.cpp build](https://github.com/ggml-org/llama.cpp/releases) first. Use **⋯ → Choose llama-server…** to select an existing executable. PolyStudio also looks on your `PATH`.
+   - **PolyStrata** — Choose **Install…** or use **⋯ → Choose PolyStrata folder…** for an existing installation. Its catalog recommends model sizes based on your hardware.
+   - **Strata** — Choose **Install** on Windows x64, Linux x64 or an Apple silicon Mac. Studio detects your hardware. Strata downloads the matching engine when you start your first model.
 2. Open **Download models** to search Hugging Face and choose a size. Already have a model? Use **Import model…** for a GGUF or a native `.strata` pack. For split GGUFs, select the first file.
 3. In **My models**, select the model and click **Start**. Once the server is ready, click **Open chat** to chat in PolyStudio. Choose **Open in browser** for a separate conversation. Without Qt WebEngine, chat opens directly in your browser.
 

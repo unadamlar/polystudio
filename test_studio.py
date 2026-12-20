@@ -681,7 +681,7 @@ class StudioTest(unittest.TestCase):
         release = {"tag_name": "b124", "assets": [{"name": n, "size": 20, "digest": "sha256:" + "a" * 64} for n in names]}
         with mock.patch.object(M.updates, "github", return_value=[{"tag_name": "v1.2.0"}, release]), \
                 mock.patch.object(M.updates.platform, "machine", return_value="x86_64"), mock.patch.object(sys, "platform", "linux"):
-            build, choices = M.updates.llama_release()
+            build, choices, titles = M.updates.llama_release()
         self.assertEqual((build, list(choices[124])), (124, ["CUDA 13.5"]))
         self.assertEqual(choices[124]["CUDA 13.5"]["cudart"]["name"], names[2])
         w = self.w
@@ -689,8 +689,10 @@ class StudioTest(unittest.TestCase):
             for installed in (123, 124, 125):
                 w.check_llama()
                 check.call_args.args[1](installed)
-                check.call_args.args[1]((build, choices))
+                check.call_args.args[1]((build, choices, titles))
                 self.assertEqual(w.llama_update.isHidden(), installed >= build)
+                self.assertTrue(w.llama_changes.isHidden())
+                self.assertTrue(w.llama_changes.button.isHidden())
 
     def test_windows_cuda_pairs_only_the_correct_verified_runtime(self):
         names = ["llama-b124-bin-win-cuda-13.5-x64.zip", "cudart-llama-bin-win-cuda-13.5-x64.zip",
@@ -709,13 +711,48 @@ class StudioTest(unittest.TestCase):
         with mock.patch.object(w.background, "run") as worker, mock.patch.object(llamacpp, "executable", return_value=""), \
                 mock.patch.object(M, "QInputDialog") as prompt:
             w.check_llama()
-            worker.call_args.args[1]((latest, choices))
+            worker.call_args.args[1]((latest, choices, {latest: "New feature"}))
+            self.assertTrue(w.llama_changes.isHidden())
             self.assertEqual(w.llama_target.currentData(), tested)
-            self.assertIn(f"b{latest}", w.llama_versions.text())
+            self.assertIn(f"b{latest}", w.llama_row.versions.text())
             prompt.return_value.exec.return_value = False
             w.llama_target.setCurrentIndex(1)
             w.llama_update.click()
             self.assertIn("hasn’t been tested", prompt.return_value.setLabelText.call_args.args[0])
+
+    def test_llama_changes_follow_the_selected_download(self):
+        w = self.w
+        tested = M.updates.TESTED_LLAMA
+        latest = tested + 2
+        releases = [{"tag_name": f"b{v}", "name": f"b{v}", "assets": [1],
+                     "body": f"<details open>\n\nFix <{v}>\n\n* detail\n</details>\n**Downloads**"}
+                    for v in range(latest, tested - 2, -1)]
+        releases[1]["name"] = "New sampler"
+        with mock.patch.object(M.updates, "github", return_value=releases), \
+                mock.patch.object(M.updates, "llama_packages", return_value={"CPU": {}}), \
+                mock.patch.object(llamacpp, "executable", return_value="server"), mock.patch.object(w.background, "run") as worker:
+            w.check_llama()
+            worker.call_args.args[1](tested - 1)
+            check, done = worker.call_args.args
+            done(check())
+            preview = w.llama_changes
+            self.assertEqual(preview.changes, [(f"b{tested}", f"Fix <{tested}>")])
+            self.assertTrue(preview.isHidden())
+            self.assertFalse(preview.button.isHidden())
+            self.assertEqual(preview.button.text(), "See changes")
+            preview.button.click()
+            self.assertFalse(preview.isHidden())
+            self.assertTrue(preview.more.isHidden())
+            w.llama_target.setCurrentIndex(1)
+            self.assertIn("Untested nightly", w.llama_target.currentText())
+            self.assertTrue(w.llama_row.status.isHidden())
+            self.assertEqual(preview.changes[:2], [(f"b{latest}", f"Fix <{latest}>"), (f"b{latest-1}", "New sampler")])
+            self.assertEqual(preview.shown, 3)
+            w.llama_target.setCurrentIndex(0)
+            self.assertEqual(preview.shown, 1)
+            w.check_llama()
+            self.assertTrue(preview.isHidden())
+            self.assertTrue(preview.button.isHidden())
 
     def test_tested_build_outside_the_recent_nightlies_is_optional(self):
         tested = M.updates.TESTED_LLAMA
@@ -756,8 +793,61 @@ class StudioTest(unittest.TestCase):
                 done(check())
                 self.assertEqual(w.llama_update.isHidden(), installed == ready)
                 self.assertEqual(w.llama_target.currentData(), ready if installed < ready else None)
-                self.assertNotIn("manual", w.llama_status.text())
-                self.assertEqual("Update available" in w.llama_status.text(), installed < ready)
+                self.assertNotIn("manual", w.llama_row.status.text())
+                self.assertEqual(f"→ b{ready}" in w.llama_row.status.text(), installed < ready)
+
+    def test_poly_changes_stop_at_the_selected_branch_or_release(self):
+        git = M.updates.git
+        with tempfile.TemporaryDirectory() as folder:
+            git(folder, "init", "-q")
+            checkout = Path(folder) / "old"
+            for i, subject in enumerate(("Installed", "Release", "Branch only")):
+                git(folder, "-c", "user.name=Studio", "-c", "user.email=test@example.org",
+                    "commit", "--no-gpg-sign", "--allow-empty", "-m", subject, "-m", "Details")
+                if i < 2:
+                    git(folder, "tag", f"v1.0.0-poly.{i}")
+                if i == 0:
+                    git(folder, "clone", folder, str(checkout))
+            status, _, changes = M.updates.poly_status(checkout)
+            self.assertEqual(status, git(checkout, "branch", "--show-current") + " · 2 new commits")
+            self.assertEqual([title for _, title in changes], ["Branch only", "Release"])
+            git(checkout, "checkout", "--detach", "v1.0.0-poly.0")
+            summary, target, changes = M.updates.poly_status(checkout)
+            self.assertEqual(target, "v1.0.0-poly.1")
+            self.assertEqual(summary, "v1.0.0-poly.0 → v1.0.0-poly.1")
+            self.assertEqual([title for _, title in changes], ["Release"])
+
+    def test_runtimes_move_between_groups_and_keep_details_collapsed(self):
+        w = self.w
+        w.background.run = lambda fn, done: done(fn())
+
+        def groups():
+            return {title: [rows.itemAt(i).widget() for i in range(rows.count())]
+                    for title, (panel, rows) in w.runtime_groups.items() if not panel.isHidden()}
+
+        with mock.patch.object(llamacpp, "executable", return_value="server"), \
+                mock.patch.object(M.updates, "llama_build", return_value=123), \
+                mock.patch.object(M.updates, "llama_release", return_value=(124, {124: {}}, {124: "Fix"})) as llama, \
+                mock.patch.object(M.updates, "poly_version", return_value="v1"), \
+                mock.patch.object(M.updates, "poly_status", return_value=("main · 1 new commit", "abcd", [("abcd", "Fix")])) as poly:
+            w.check_poly()
+            w.check_llama()
+            self.assertEqual(groups(), {"Updates": [w.llama_row, w.poly_row], "More runtimes": [w.strata_row]})
+            self.assertTrue(w.llama_row.divider.isHidden())
+            self.assertFalse(w.poly_row.divider.isHidden())
+            self.assertIn(w.choose_server, w.llama_row.menu.actions())
+            self.assertIn(w.poly_folder, w.poly_row.menu.actions())
+            self.assertTrue(w.llama_changes.isHidden())
+            self.assertFalse(w.llama_row.path.isVisibleTo(w.llama_row))
+            w.llama_row.menu.actions()[0].trigger()
+            self.assertTrue(w.llama_row.path.isVisibleTo(w.llama_row))
+            llama.return_value = (123, {}, {})
+            w.check_llama()
+            self.assertEqual(groups()["Installed"], [w.llama_row])
+            self.assertTrue(w.poly_row.divider.isHidden())
+            poly.return_value = ("main · Up to date", None, [])
+            w.check_poly()
+            self.assertEqual(groups(), {"Installed": [w.llama_row, w.poly_row], "More runtimes": [w.strata_row]})
 
     def test_runtime_checks_are_separate_from_studio_updates(self):
         w = self.w
@@ -765,9 +855,16 @@ class StudioTest(unittest.TestCase):
             w.check_btn.click()
             studio.assert_not_called()
             worker.call_args.args[1]("v0.2.20")
-            worker.call_args.args[1](("Update available", "v0.2.21-poly.1"))
-            self.assertIn("v0.2.21-poly.1", w.poly_versions.text())
-            self.assertIn("Update available", w.poly_status.text())
+            worker.call_args.args[1](("v0.2.20 → v0.2.21-poly.1", "v0.2.21-poly.1", [("abcd", "Fix prefill")]))
+            self.assertTrue(w.poly_changes.isHidden())
+            self.assertFalse(w.poly_changes.button.isHidden())
+            w.poly_changes.button.click()
+            self.assertFalse(w.poly_changes.isHidden())
+            self.assertEqual(w.poly_changes.button.text(), "Hide changes")
+            w.poly_changes.button.click()
+            self.assertTrue(w.poly_changes.isHidden())
+            self.assertIn("v0.2.21-poly.1", w.poly_row.versions.text())
+            self.assertIn("v0.2.20 → v0.2.21-poly.1", w.poly_row.status.text())
             self.assertFalse(w.poly_update.isHidden())
         with mock.patch.object(w, "before_setup", return_value=False) as confirm:
             w.update_polystrata()
@@ -778,7 +875,9 @@ class StudioTest(unittest.TestCase):
         with mock.patch.object(w.background, "run") as worker:
             w.check_poly()
             worker.call_args.args[1]("v0.2.21-poly.1")
-            worker.call_args.args[1](("Up to date", "v0.2.21-poly.1"))
+            worker.call_args.args[1](("Up to date", None, []))
+            self.assertTrue(w.poly_changes.isHidden())
+            self.assertTrue(w.poly_changes.button.isHidden())
             self.assertTrue(w.poly_update.isHidden())
 
     def test_failed_poly_setup_can_retry_even_after_git_updated(self):
@@ -787,8 +886,8 @@ class StudioTest(unittest.TestCase):
             w.update_polystrata()
             run.call_args.kwargs["then"](1)
             worker.call_args.args[1]("v0.2.21-poly.1")
-            worker.call_args.args[1](("Up to date", "v0.2.21-poly.1"))
-            self.assertIn("Update incomplete", w.poly_status.text())
+            worker.call_args.args[1](("Up to date", None, []))
+            self.assertIn("Update incomplete", w.poly_row.status.text())
             self.assertFalse(w.poly_update.isHidden())
 
     def test_bad_llama_download_is_discarded_before_extraction(self):
@@ -804,14 +903,57 @@ class StudioTest(unittest.TestCase):
             w.check_llama()
             check.call_args.args[1](123)
             check.call_args.args[1](OSError())
-            self.assertIn("b123", w.llama_status.text())
+            self.assertIn("b123", w.llama_row.status.text())
             self.assertTrue(w.llama_update.isHidden())
+            self.assertFalse(w.llama_row.retry.isHidden())
+            w.llama_row.retry.click()
+            self.assertEqual(w.runtime_checks, {"llama"})
+            check.call_args.args[1](123)
+            check.call_args.args[1]((123, {}, {}))
+            self.assertTrue(w.llama_row.retry.isHidden())
             w.check_poly()
             check.call_args.args[1]("v0.2.20")
             check.call_args.args[1](OSError())
-            self.assertIn("v0.2.20", w.poly_status.text())
-            self.assertNotIn("Up to date", w.poly_status.text())
+            self.assertIn("v0.2.20", w.poly_row.status.text())
+            self.assertNotIn("Up to date", w.poly_row.status.text())
             self.assertTrue(w.check_btn.isEnabled())
+            self.assertFalse(w.poly_row.retry.isHidden())
+            w.poly_row.retry.click()
+            self.assertEqual(w.runtime_checks, {"poly"})
+            self.assertTrue(w.poly_row.retry.isHidden())
+
+    def test_llama_check_waits_for_github_reset(self):
+        w = self.w
+        error = urllib.error.HTTPError("", 403, "rate limit", {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2000"}, None)
+        self.addCleanup(error.close)
+        with mock.patch.object(w.background, "run") as worker, mock.patch.object(llamacpp, "executable", return_value=""), \
+                mock.patch.object(time, "time", return_value=1900) as now:
+            w.check_llama()
+            worker.call_args.args[1](error)
+            self.assertIn("GitHub rate limit", w.llama_row.status.text())
+            self.assertIn("Retry at", w.llama_row.retry.text())
+            self.assertFalse(w.llama_row.retry.isEnabled())
+            w.check_llama()
+            self.assertEqual(worker.call_count, 1)
+            self.assertTrue(w.check_btn.isEnabled())
+            now.return_value = 2001
+            w.update_buttons()
+            w.llama_row.retry.click()
+            self.assertEqual(worker.call_count, 2)
+            self.assertTrue(w.llama_row.retry.isHidden())
+
+    def test_runtime_note_names_the_blocking_download(self):
+        w = self.w
+        for run, name in ((w.llama_run, "llama.cpp"), (w.strata_run, "Strata"), (w.studio_run, "PolyStudio")):
+            run.fetching = True
+            w.update_buttons()
+            self.assertFalse(w.poly_update.isEnabled())
+            self.assertFalse(w.runtime_note.isHidden())
+            self.assertIn(name, w.runtime_note.text())
+            run.fetching = False
+            w.update_buttons()
+            self.assertTrue(w.poly_update.isEnabled())
+            self.assertTrue(w.runtime_note.isHidden())
 
     def test_updates_are_independent_and_polystrata_setup_leaves_llama_running(self):
         w = self.w
@@ -823,7 +965,7 @@ class StudioTest(unittest.TestCase):
         with mock.patch.object(w.background, "run") as worker:
             w.check_poly()
             worker.call_args.args[1]("v0.2.20")
-            worker.call_args.args[1](("Update available", "v0.2.21-poly.1"))
+            worker.call_args.args[1](("Update available", "v0.2.21-poly.1", []))
         self.assertFalse(w.choose_server.isEnabled())
         self.assertFalse(w.poly_folder.isEnabled())
         with mock.patch.object(w, "run") as run, mock.patch.object(w, "stop_server") as stop:
@@ -881,6 +1023,9 @@ class StudioTest(unittest.TestCase):
         empty.timer.stop()
         empty.update_timer.stop()
         self.assertIn("Choose a runtime", empty.discover.prompt.text())
+        self.assertEqual(empty.runtime_groups["More runtimes"][1].count(), 3)
+        self.assertEqual(empty.poly_update.text(), "Install…")
+        self.assertFalse(empty.poly_update.isHidden())
 
     def test_strata_runtime_setup_and_retry(self):
         w = self.w
@@ -888,18 +1033,18 @@ class StudioTest(unittest.TestCase):
         with mock.patch.object(M, "graphics_cards", return_value=["RTX 4070"]), \
                 mock.patch.object(M.updates, "strata_package", return_value={"size": 97000000}):
             w.refresh_strata()
-        self.assertIn("RTX 4070", w.strata_note.text())
-        self.assertIn("97 MB", w.strata_status.text())
+        self.assertIn("RTX 4070", w.strata_row.versions.text())
+        self.assertIn("97 MB", w.strata_row.status.text())
         with mock.patch.object(w, "install_strata") as install:
             w.strata_update.click()
             install.assert_called_once_with()
         w.strata_checked("", "", OSError("offline"))
-        self.assertFalse(w.retry_strata.isHidden())
+        self.assertFalse(w.strata_row.retry.isHidden())
         self.assertTrue(w.strata_update.isHidden())
         with mock.patch.object(M.strata, "target", return_value=""):
             w.refresh_strata()
         self.assertTrue(w.strata_update.isHidden())
-        self.assertTrue(w.choose_strata_btn.isHidden())
+        self.assertFalse(w.choose_strata_action.isVisible())
 
     @mock.patch.object(M.strata, "executable", return_value=sys.executable)
     def test_strata_hardware_and_component_updates(self, _exe):
@@ -907,8 +1052,8 @@ class StudioTest(unittest.TestCase):
         report = dict(control=dict(status="available", download_bytes=44000000),
                       engine=dict(status="install", download_bytes=800000000), hardware=dict(backend="metal"))
         w.strata_checked(sys.executable, "0.2.34", report)
-        self.assertIn("44 MB", w.strata_status.text())
-        self.assertIn("Metal", w.strata_note.text())
+        self.assertIn("44 MB", w.strata_row.status.text())
+        self.assertIn("Metal", w.strata_row.versions.text())
         self.assertIn("--no-engine", M.strata.update_args(sys.executable, report))
         with mock.patch.object(w.strata_run, "update_strata") as update:
             w.strata_update.click()
@@ -916,13 +1061,13 @@ class StudioTest(unittest.TestCase):
         report["control"]["status"] = "current"
         report["engine"] = dict(status="none-for-this-pc")
         w.strata_checked(sys.executable, "0.2.35", report)
-        self.assertIn("No matching engine", w.strata_note.text())
+        self.assertIn("No matching engine", w.strata_row.versions.text())
         self.assertNotIn("Strata", w.import_runtimes("qwen4exp"))
         self.assertTrue(w.strata_update.isHidden())
         report["engine"] = dict(status="current", installed=dict(version="1"))
         report["shape_engines"] = [dict(status="available", download_bytes=9000000)]
         w.strata_checked(sys.executable, "0.2.35", report)
-        self.assertIn("9 MB", w.strata_status.text())
+        self.assertIn("9 MB", w.strata_row.status.text())
         self.assertNotIn("--no-engine", M.strata.update_args(sys.executable, report))
         self.assertIn("Strata", w.import_runtimes("qwen4exp"))
 
