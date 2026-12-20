@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PolyStudio Chat</title>
+<style>
+:root { color-scheme: dark; font: 15px/1.55 system-ui, sans-serif; color: #edece7; background: #1b1d1e; }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; }
+header, .tools { display: flex; align-items: center; gap: 12px; }
+header { padding: 14px 22px; background: #202223; border-bottom: 1px solid #37393a; }
+header strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; }
+button, textarea { font: inherit; color: inherit; }
+button { border: 1px solid #474a4d; background: #292c2d; border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+button:hover { background: #37393a; }
+button:disabled { opacity: .5; cursor: default; }
+#new, #send { margin-left: auto; flex-shrink: 0; }
+#send { background: #ff783e; color: #17191a; font-weight: 650; border: 0; padding: 8px 19px; }
+#send:hover { background: #ff925e; }
+main { overflow-y: auto; flex: 1; padding: 0 20px; }
+#intro { text-align: center; margin: 0 auto; padding-top: min(23vh, 185px); color: #aeb1b2; }
+h1 { margin: 0 0 6px; font-size: 24px; color: #faf8f2; }
+#thread, footer { width: min(100%, 790px); margin: auto; }
+article { margin: 24px 0; overflow-wrap: anywhere; }
+.user { background: #2b2e30; width: fit-content; max-width: 90%; margin-left: auto; border-radius: 15px 15px 3px 15px; padding: 11px 16px; }
+.text, details { white-space: pre-wrap; }
+summary { cursor: pointer; }
+details { color: #aeb1b2; font-size: 14px; border-left: 2px solid #474a4d; padding-left: 12px; margin-bottom: 12px; }
+pre { background: #141617; border-radius: 8px; padding: 14px; white-space: pre; overflow-x: auto; font-size: 14px; }
+.copy { border: 0; background: none; color: #aeb1b2; margin-top: 6px; padding: 3px 6px; }
+footer { padding: 0 16px 16px; }
+#status { font-size: 13px; min-height: 30px; color: #ffab80; overflow-wrap: anywhere; }
+form { padding: 12px; border: 1px solid #474a4d; background: #242627; border-radius: 15px; }
+form:focus-within { border-color: #b96541; }
+textarea { display: block; width: 100%; padding: 2px 4px; background: none; border: none; outline: none; resize: none; max-height: 26vh; margin-bottom: 10px; }
+small { color: #aeb1b2; }
+img { display: block; max-width: 100%; max-height: 200px; border-radius: 6px; margin-bottom: 8px; }
+#preview { max-height: 70px; }
+@media (max-width: 520px) { small { display: none; } header { padding: 10px; } }
+</style>
+<header><strong>{{model}}</strong><button id="new">New chat</button></header>
+<main>
+  <div id="intro"><h1>What’s on your mind?</h1>Messages go to the model running on this computer.</div>
+  <div id="thread" role="log" aria-label="Conversation"></div>
+</main>
+<footer>
+  <div id="status" role="status"></div>
+  <form>
+    <img id="preview" alt="" hidden>
+    <textarea rows="1" aria-label="Message" placeholder="Message the model…" autofocus></textarea>
+    <div class="tools">
+      <input hidden type="file" accept="image/png,image/jpeg,image/webp">
+      <button id="attach" type="button" {{images}}>Add image</button>
+      <small>Shift + Enter for a new line</small>
+      <button id="send">Send</button>
+    </div>
+  </form>
+</footer>
+<script>
+'use strict';
+const $ = selector => document.querySelector(selector);
+const input = $('textarea'), thread = $('#thread'), statusLine = $('#status'), main = $('main');
+const turns = [];
+let active, image;
+
+function resize() {
+  input.style.height = 'auto';
+  input.style.height = input.scrollHeight + 'px';
+}
+input.oninput = resize;
+input.onkeydown = event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    if (!active && !$('#send').disabled) $('form').requestSubmit();
+  }
+};
+function attach(data) {
+  image = data;
+  $('#preview').hidden = !data;
+  if (data) $('#preview').src = data;
+  else $('#preview').removeAttribute('src');
+  $('#attach').textContent = data ? 'Remove image' : 'Add image';
+  input.focus();
+}
+$('#attach').onclick = () => image ? attach() : $('input').click();
+$('input').onchange = () => {
+  const file = $('input').files[0];
+  $('input').value = '';
+  if (!file) return;
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 12 * 1024 * 1024) {
+    statusLine.textContent = 'Choose a PNG, JPEG or WebP up to 12 MB.';
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => attach(reader.result);
+  reader.onerror = () => statusLine.textContent = 'Could not read the image.';
+  reader.onloadend = () => $('#send').disabled = $('#new').disabled = $('#attach').disabled = false;
+  $('#send').disabled = $('#new').disabled = $('#attach').disabled = true;
+  reader.readAsDataURL(file);
+};
+$('#new').onclick = () => {
+  turns.length = 0;
+  thread.replaceChildren();
+  $('#intro').hidden = false;
+  statusLine.textContent = input.value = '';
+  attach();
+  resize();
+};
+function add(parent, tag, text = '') {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  parent.append(el);
+  return el;
+}
+function showAnswer(article, text, value) {
+  // Render fenced code without interpreting HTML from the model.
+  const parts = value.split(/```[^\n]*\n([\s\S]*?)```/g);
+  text.replaceChildren();
+  parts.forEach((part, i) => i % 2 ? add(text, 'pre', part.trimEnd()) : text.append(part));
+  const copy = add(article, 'button', 'Copy');
+  copy.className = 'copy';
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(value); copy.textContent = 'Copied'; }
+    catch { copy.textContent = 'Select text to copy'; }
+    setTimeout(() => copy.textContent = 'Copy', 1600);
+  };
+}
+async function stream(signal, update) {
+  const response = await fetch(location.pathname, {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(turns), signal
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw Error(data.error?.message || (response.status === 413 ? 'Chat too large. Start a new chat.' : `Request failed (${response.status}).`));
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = '';
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) throw Error('The reply was interrupted. Check the server log and try again.');
+    const lines = (pending + value).split('\n');
+    pending = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') return;
+      const chunk = JSON.parse(data);
+      if (chunk.error) throw Error(chunk.error.message || 'The model could not finish this reply.');
+      const choice = chunk.choices?.[0];
+      if (choice?.delta) update(choice.delta);
+    }
+  }
+}
+$('form').onsubmit = async event => {
+  event.preventDefault();
+  if (active) { active.abort(); return; }
+  if (!input.value.trim() && !image) return;
+  active = new AbortController();
+  $('#new').disabled = $('#attach').disabled = input.disabled = true;
+  $('#send').textContent = 'Stop';
+  $('#intro').hidden = true;
+  statusLine.textContent = 'Waiting for the model…';
+  const user = add(thread, 'article');
+  user.className = 'user text';
+  if (image) add(user, 'img').src = image;
+  user.append(input.value);
+  turns.push({text: input.value, image});
+  input.value = '';
+  resize();
+  attach();
+  const answer = add(thread, 'article');
+  const thoughts = add(answer, 'details');
+  thoughts.hidden = true;
+  add(thoughts, 'summary', 'Reasoning');
+  const text = add(answer, 'div');
+  text.className = 'text';
+  main.scrollTop = main.scrollHeight;
+  try {
+    await stream(active.signal, delta => {
+      const follow = main.scrollHeight - main.clientHeight - main.scrollTop < 70;
+      if (delta.reasoning_content) {
+        thoughts.hidden = false;
+        thoughts.append(delta.reasoning_content);
+        statusLine.textContent = 'Thinking…';
+      }
+      if (delta.content) {
+        statusLine.textContent = '';
+        text.append(delta.content);
+      }
+      if (follow) main.scrollTop = main.scrollHeight;
+    });
+    if (!text.textContent.trim()) throw Error('No answer returned. Check the model’s output limit.');
+    statusLine.textContent = '';
+  } catch (error) {
+    statusLine.textContent = active.signal.aborted ? 'Stopped.' : error instanceof TypeError
+      ? 'Connection lost. Reopen chat from PolyStudio.' : error.message;
+  } finally {
+    if (text.textContent.trim()) {
+      turns.push({text: text.textContent});
+      showAnswer(answer, text, text.textContent);
+    } else {
+      const draft = turns.pop();
+      input.value = draft.text;
+      attach(draft.image);
+      resize();
+      user.remove();
+      answer.remove();
+      $('#intro').hidden = turns.length > 0;
+    }
+    active = null;
+    $('#new').disabled = $('#attach').disabled = input.disabled = false;
+    $('#send').textContent = 'Send';
+    input.focus();
+  }
+};
+</script>
+</html>

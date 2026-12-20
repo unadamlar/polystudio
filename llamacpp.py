@@ -1,21 +1,21 @@
 """llama.cpp profiles and executable lookup for PolyStudio."""
-import hashlib
-import json
-import os
 import re
 import shutil
 from pathlib import Path
 
-from PyQt6.QtCore import QSettings, QStandardPaths
+from PyQt6.QtCore import QSettings
 
-from model_files import model_key, model_path, shards
+import profiles
+from model_files import groups, model_path
+from schema import LLAMA_SECTIONS as SECTIONS
 
+NAME = "llama.cpp"
+ALL = {s.key: s for _, ss in SECTIONS for s in ss}
 SETTINGS_KEY = "llamacpp/exe"
 
 
 def profiles_dir():
-    return (Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericConfigLocation))
-            / "polystudio" / "llama.cpp")
+    return profiles.folder(NAME)
 
 
 def executable():
@@ -28,51 +28,40 @@ def set_executable(path):
 
 
 def configs():
-    out = []
-    exe = executable()
-    for p in sorted(profiles_dir().glob("llama-*.json")):
-        try:
-            c = json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
-        if (isinstance(c, dict) and c.get("runtime") == "llama.cpp" and c.get("model_name")
-                and isinstance(c.get("args"), list) and model_path(c)):
-            c["exe"] = exe
-            c.setdefault("port", 8081)
-            out.append((p, c))
-    return out
+    return profiles.configs(profiles_dir(), "llama", NAME, executable(), 8081, "model_name")
 
 
 def register(path, ctx=8192):
-    # Keep symlinks intact. Hugging Face cache targets have no filename or shard number.
-    model = Path(path).expanduser().absolute()
-    if model.suffix.lower() != ".gguf":
-        raise ValueError(f"Choose a GGUF model file. Selected {model}.")
-    files = shards(model)
-    if not files or files[0] != model:
-        raise ValueError("Select the first shard of this model.")
-    for f in files:
-        if not f.is_file():
-            raise ValueError(f"Model file not found: {f}")
+    if Path(path).suffix.lower() != ".gguf":
+        raise ValueError(f"Choose a GGUF model file. Selected {path}.")
     if int(ctx) <= 0:
         raise ValueError("Context size must be positive.")
-    args = ["--model", str(model), "--ctx-size", str(ctx), "--gpu-layers", "auto"]
-    key = model_key(model, {"args": args})
-    for p, c in configs():
-        if model_key(p, c) == key:
-            return p
 
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", model.stem).strip("-._")[:48] or "model"
-    digest = hashlib.sha256(os.fsencode(model)).hexdigest()[:10]
-    alias = f"{stem}-{digest}"
-    cfg = {"runtime": "llama.cpp", "exe": executable(), "args": args, "model_name": alias,
-           "display_name": model.stem, "port": 8081, "host": "127.0.0.1"}
-    target = profiles_dir() / f"llama-{alias}.json"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("x", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=1)
-        f.write("\n")
-    return target
+    def config(model, alias):
+        args = ["--model", model, "--ctx-size", str(ctx), "--gpu-layers", "auto"]
+        return dict(runtime=NAME, exe=executable(), args=args, model_name=alias, port=8081)
+    return profiles.register(path, profiles_dir(), "llama", configs(), config)
+
+
+def parse_llama_args(args):
+    vals, other = {}, []
+    aliases = {"-ngl": "--gpu-layers", "--n-gpu-layers": "--gpu-layers"}
+    for chunk in groups([aliases.get(arg, arg) for arg in args]):
+        key = chunk[0]
+        if key == "--model":
+            continue
+        if key in ALL and len(chunk) > 1:
+            vals[key] = chunk[1]
+            other.extend(chunk[2:])
+        else:
+            other.extend(chunk)
+    return vals, other
+
+
+def settings(c):
+    values, other = parse_llama_args(c["args"])
+    values["cfg:port"] = str(c["port"])
+    return {k: v for k, v in values.items() if v != ALL[k].default.removesuffix(" tokens")}, other
 
 
 def updated(c, values, other):
@@ -111,4 +100,5 @@ def health(props, c):
     if not props or props.get("model_alias") != c["model_name"]:
         return None
     return {"model": props["model_alias"], "loaded": True, "build_info": props.get("build_info"),
+            "images": (props.get("modalities") or {}).get("vision"),
             "max_context": props.get("default_generation_settings", {}).get("n_ctx")}

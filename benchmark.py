@@ -307,7 +307,9 @@ class Benchmarks(QWidget):
             return
         if self.waiting is not None:
             elapsed = time.monotonic() - self.waiting
-            if srv.get("state") == "failed" or not srv.get("source") or elapsed > 600:
+            if self.host.launching:
+                self.status.setText(f"Preparing model…  {elapsed:.0f} s")
+            elif srv.get("state") == "failed" or not srv.get("source") or elapsed > 600:
                 self.finish("Model did not start. Check the server log in My models.")
             elif loaded != self.model.currentData():
                 self.finish("The model changed while loading. Benchmark cancelled.")

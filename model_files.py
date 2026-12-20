@@ -39,3 +39,21 @@ def model_key(p, c):
 
 
 QUANT_IN_NAME = re.compile(r"[-_.]((?:UD-)?(?:I?Q\d\w*?|BF16|F16|F32|MXFP4\w*?))(?:-\d{5}-of-\d{5})?\.gguf$", re.I)
+
+
+def groups(args):
+    """An argument list split into [flag, values...] groups."""
+    out = []
+    for a in map(str, args or []):
+        if a.startswith("--") or not out:
+            out.append([a])
+        else:
+            out[-1].append(a)
+    return out
+
+
+def by_flag(args):
+    out = {}
+    for group in groups(args):
+        out.setdefault(group[0], []).extend(group)
+    return out

@@ -3,11 +3,13 @@ Run: python3 -m unittest test_studio"""
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -58,7 +60,8 @@ class StudioTest(unittest.TestCase):
             if cmd[0] == "systemd-run" or cmd[:3] == ["systemctl", "--user", "reset-failed"]:
                 return subprocess.CompletedProcess(cmd, 0, "", "")
             return real_run(cmd, *a, **k)
-        for p in (mock.patch("benchmark.HISTORY", SANDBOX / self._testMethodName),
+        for p in (mock.patch.object(M.strata, "executable", return_value=""),
+                  mock.patch("benchmark.HISTORY", SANDBOX / self._testMethodName),
                   mock.patch.object(M, "outside_server", return_value=None),
                   mock.patch.object(M.subprocess, "run", run),
                   mock.patch.object(QMessageBox, "question", lambda *a, **k: self.answers.pop(0) if self.answers else Yes),
@@ -387,13 +390,13 @@ class StudioTest(unittest.TestCase):
             self.w.choose_config(profile, force=True)
             self.assertEqual(row.get(), "all")
             cfg = json.loads(profile.read_text())
-            self.assertIn(["--gpu-layers", "all"], M.groups(llamacpp.command(cfg)))
+            self.assertIn(["--gpu-layers", "all"], llamacpp.groups(llamacpp.command(cfg)))
             row.reset_btn.click()
             self.assertIsNone(row.get())
             with self.assertRaises(ValueError):
                 llamacpp.updated(cfg, {"--gpu-layers": "-2"}, [])
         for alias in ("-ngl", "--n-gpu-layers"):
-            values, other = M.parse_llama_args(["--gpu-layers", "auto", alias, "all", "--verbose"])
+            values, other = llamacpp.parse_llama_args(["--gpu-layers", "auto", alias, "all", "--verbose"])
             self.assertEqual((values, other), ({"--gpu-layers": "all"}, ["--verbose"]))
 
     def test_llamacpp_profile_registration_is_stable_and_separate(self):
@@ -431,7 +434,7 @@ class StudioTest(unittest.TestCase):
             self.assertNotIn(profile, [p for p, _ in poly])
             self.assertTrue(all(c.get("runtime") != "llama.cpp" for _, c in poly))
 
-    @mock.patch.object(M, "ready", lambda port: False)
+    @mock.patch.object(M, "port_in_use", lambda port: False)
     def test_llamacpp_launch_command_uses_alias_port_model_and_localhost(self):
         gguf = SANDBOX / "llama-launch.gguf"
         gguf.touch()
@@ -469,6 +472,28 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(d.sizes.topLevelItemCount(), 1)
         self.assertEqual([f[0] for f in d.selected()["files"]], files[:2])
         self.assertEqual(d.runtime.currentData(), "llama.cpp")
+
+    @mock.patch.object(M.strata, "executable", return_value=sys.executable)
+    @mock.patch.object(llamacpp, "executable", return_value="")
+    def test_strata_only_download_registers_main_file(self, _llama, _strata):
+        d = self.w.discover
+        d.ps_installed = False
+        d.background.run = lambda fn, then: None
+        d.loaded({"cards": []}, True)
+        d.families.setCurrentRow(1)
+        repo = next(iter(I.FEATURED))
+        d.show_variants(repo, d.info, {"siblings": [{"rfilename": name, "size": 1000}
+                                                   for name in ("Test-Q4_K_M.gguf", "mmproj-f16.gguf")]})
+        self.assertEqual(d.runtime.currentText(), "Strata")
+        self.assertEqual(d.download.text(), "Download with Strata")
+        self.assertTrue(d.download.isEnabled())
+        with mock.patch.object(d, "start_run") as start, mock.patch.object(M.strata, "register") as register:
+            d.install()
+            run = mock.Mock()
+            start.call_args.args[2](run)
+            self.assertEqual(len(run.fetch.call_args.args[1]), 1)
+            run.fetch.call_args.kwargs["complete"]()
+            self.assertEqual(register.call_args.args[0].name, "Test-Q4_K_M.gguf")
 
     def test_catalog_does_not_replace_a_hugging_face_selection_or_hide_its_repo(self):
         d = self.w.discover
@@ -839,14 +864,261 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(self.w.start_btn.text(), "Switch runtime")
         self.assertFalse(self.w.start_btn.isHidden())
         self.assertTrue(self.w.stop_btn.isHidden())
+        self.w.nav[2].click()
+        self.assertTrue(self.w.start_btn.isHidden())
+        self.assertFalse(self.w.stop_btn.isHidden())
+        self.w.nav[0].click()
+        self.assertFalse(self.w.start_btn.isHidden())
         self.assertEqual(self.w.srv["loaded"], profile)
         self.assertTrue(self.w.only_off_rec.isChecked())
         self.assertEqual(poly.read_bytes(), saved)
 
+    @mock.patch.object(M.strata, "executable", return_value=sys.executable)
+    def test_strata_shared_weights_and_independent_profiles(self, _exe):
+        w = self.w
+        poly, c = w.selected()
+        model = M.model_path(c)
+        llama = llamacpp.register(model)
+        self.addCleanup(llama.unlink, missing_ok=True)
+        before = (poly.read_bytes(), llama.read_bytes())
+        w.refresh_models()
+        self.assertEqual(w.add_runtime.text(), "Add Strata settings")
+        with mock.patch.object(w.background, "run", lambda fn, done: done(fn())), mock.patch.object(M.strata, "plan"):
+            w.add_runtime.click()
+        base, cfg = w.selected()
+        self.addCleanup(base.unlink, missing_ok=True)
+        self.assertEqual(cfg["runtime"], "Strata")
+        self.assertEqual(len(w.cards[poly].runtimes), 3)
+        self.assertTrue(w.add_runtime.isHidden())
+        self.assertTrue(w.extra_flags.isHidden())
+        self.assertFalse(w.rows["--context"].isHidden())
+        self.assertIn("different runtime", self.load({"cfg:port": "9001"}))
+        w.rows["--context"].set("16384")
+        w.rows["--vision"].set("cpu")
+        w.rows["cfg:port"].set("19082")
+        self.assertTrue(w.save())
+        self.assertEqual(M.strata.register(model), base)
+        w.refresh_models()
+        self.assertEqual(w.rows["--context"].get(), "16384")
+        self.assertEqual(w.benchmark_details(base), (16384, ""))
+        self.assertEqual(w.preset_folder(), base.parent / "presets")
+        cmd = M.strata.command(w.selected()[1])
+        self.assertEqual(cmd[cmd.index("--model-path") + 1], model)
+        self.assertEqual(cmd[cmd.index("--vision") + 1], "cpu")
+        self.assertEqual(cmd[cmd.index("--port") + 1], "19082")
+        self.assertNotIn("--restart", cmd)
+        self.running()
+        w.srv["runtime"] = "Strata"
+        w.runtime_buttons["PolyStrata"].click()
+        self.assertEqual(w.start_btn.text(), "Switch runtime")
+        self.assertIn("--prompt-batch", w.rows)
+        with mock.patch.object(w, "stop_service") as stop:
+            self.assertTrue(w.before_setup())
+            stop.assert_not_called()
+        w.runtime_buttons["llama.cpp"].click()
+        self.assertIn("--gpu-layers", w.rows)
+        self.assertEqual(before, (poly.read_bytes(), llama.read_bytes()))
+
+    @mock.patch.object(M.strata, "executable", return_value=sys.executable)
+    def test_strata_pack_and_plan_refusal_leave_current_server_running(self, _exe):
+        w = self.w
+        self.running()
+        pack = SANDBOX / "Compact.strata"
+        pack.touch()
+        with mock.patch.object(w.background, "run", lambda fn, done: done(fn())), mock.patch.object(M.strata, "plan"):
+            w.import_gguf(str(pack), "Strata")
+        base, c = w.selected()
+        self.addCleanup(base.unlink, missing_ok=True)
+        self.assertTrue(w.add_runtime.isHidden())
+        self.assertEqual(M.model_path(c), str(pack))
+        self.assertTrue(w.runtime_buttons["llama.cpp"].isHidden())
+        self.assertEqual(w.benchmark_details(base), (8192, ""))
+        results = iter([ValueError("Unknown pack"), "Download engine?"])
+        w.background.run = lambda fn, done: done(next(results))
+        self.answers[:] = [No]
+        with mock.patch.object(w, "stop_service") as stop, mock.patch.object(M.strata, "start") as launch:
+            w.start()
+            self.assertIn("Unknown pack", w.server_log.toPlainText())
+            w.start()
+            self.assertIsNone(w.launching)
+            stop.assert_not_called()
+            launch.assert_not_called()
+
+    @mock.patch.object(M.strata, "executable", return_value=sys.executable)
+    def test_strata_detached_launch_poll_benchmark_and_scoped_stop(self, _exe):
+        w = self.w
+        _, c = w.selected()
+        with mock.patch.object(w.background, "run", lambda fn, done: done(fn())), mock.patch.object(M.strata, "plan"):
+            w.import_gguf(M.model_path(c), "Strata")
+        path, cfg = w.selected()
+        self.addCleanup(path.unlink, missing_ok=True)
+        self.addCleanup(M.remember, {})
+        profile = "launch-" + cfg["preset"]
+        plan = dict(settings=dict(model_path=M.model_path(c), access="local", port=8082),
+                    profile=profile, download={}, warnings=[])
+        status = dict(state="ready", api_url="http://127.0.0.1:8082", child_pid=os.getpid(), instance_id="owned")
+        w.background.run = lambda fn, done: done(fn())
+        health = {"model": c["model_name"], "loaded": True, "max_context": 8192, "service": "strata"}
+        replies = [{"plan": plan}, {"profile": profile}, status, {}]
+        with mock.patch.object(M.strata, "run", side_effect=replies) as run, \
+                mock.patch.object(M, "port_in_use", return_value=False), \
+                mock.patch.object(M, "get_json", side_effect=lambda port, route, key=None:
+                                  {"/health": health, "/props": {"build_info": "Strata 0.1.84"}}.get(route, {})):
+            w.start()
+            self.assertEqual(w.srv["loaded"], path)
+            self.assertEqual(w.srv["runtime"], "Strata")
+            self.assertIn("--plan", run.call_args_list[0].args[0])
+            self.assertNotIn("--plan", run.call_args_list[1].args[0])
+            self.assertTrue(w.chat_btn.isEnabled())
+            menus = []
+            with mock.patch.object(QMenu, "exec", lambda menu, *a: menus.append(menu)), \
+                    mock.patch.object(M.QDesktopServices, "openUrl") as opened:
+                w.model_menu(w.cards[path], None)
+                next(a for a in menus[0].actions() if a.text() == "Open Strata monitor").trigger()
+                self.assertEqual(opened.call_args.args[0].toString(), "http://127.0.0.1:8082/#monitor")
+            page = w.benchmarks
+            page.post = mock.Mock()
+            page.begin()
+            self.assertEqual(page.meta["runtime"], "Strata")
+            self.assertEqual(page.meta["version"], "0.1.84")
+            page.cancel()
+            w.stop()
+            self.assertEqual(run.call_args.args[0][1:], ["runtime", "stop", "--profile", profile,
+                                                         "--if-instance-id", "owned", "--json"])
+            self.assertFalse(M.started())
+        self.assertFalse(self.starts)
+
+    def test_strata_requires_matching_plan_and_refuses_reused_servers(self):
+        c = dict(args=["--model", "/models/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"],
+                 preset="polystudio-test", port=8082, exe="strata")
+        cmd = M.strata.command(c)
+        self.assertEqual(cmd[cmd.index("--family") + 1], "qwen4-35b-a3b")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "UD-IQ4_XS")
+        plan = dict(settings=dict(model_path=M.model_path(c), access="local", port=8082), profile="launch-polystudio-test",
+                    download=dict(engine_missing=True, text="Nothing to download"), model=dict(own_files=True))
+        with mock.patch.object(M.strata, "run", return_value={"plan": plan}):
+            warning = M.strata.plan(c)
+            self.assertIn("download the engine", warning)
+            self.assertIn("20 GiB", warning)
+            self.assertNotIn("Nothing to download", warning)
+        with mock.patch.object(M.strata, "run", return_value={"plan": {"settings": {"model_path": "other"}}}):
+            with self.assertRaisesRegex(ValueError, "different model"):
+                M.strata.plan(c)
+        with mock.patch.object(M.strata, "run", return_value={"reused": True}):
+            with self.assertRaisesRegex(ValueError, "outside Studio"):
+                M.strata.start(c)
+
+    @mock.patch.object(M.strata, "executable", return_value=sys.executable)
+    @mock.patch.object(llamacpp, "executable", return_value="")
+    def test_strata_filters_incompatible_downloads_and_checks_exact_files(self, _llama, _exe):
+        w, d = self.w, self.w.discover
+        self.assertNotIn("Strata", w.import_runtimes("muse-glimmer"))
+        self.assertIn("Strata", w.import_runtimes("qwen4exp"))
+        d.background.run = lambda fn, then: None
+        d.ps_installed = False
+        d.loaded({"cards": []}, True)
+        d.chosen_runtime = "strata"
+        d.families.setCurrentRow(1)
+        d.show_variants(next(iter(I.FEATURED)), d.info, {"gguf": {"architecture": "muse-glimmer"},
+                        "siblings": [{"rfilename": "Muse-Q4_K_M.gguf", "size": 1000}]})
+        self.assertEqual(d.runtime.findData("strata"), -1)
+        self.assertEqual(d.download.text(), "Set up llama.cpp")
+        with mock.patch.object(w, "check_llama"), mock.patch.object(w, "check_poly"):
+            d.install()
+            self.assertEqual(w.pages.currentIndex(), 3)
+        model = SANDBOX / "unknown-build.gguf"
+        model.touch()
+        with mock.patch.object(M.strata, "plan", side_effect=ValueError("Unknown variant")):
+            with self.assertRaisesRegex(ValueError, "Unknown variant"):
+                M.strata.register(model)
+        self.assertFalse(any(M.model_path(c) == str(model) for _, c in M.strata.configs()))
+
+    def test_strata_validates_context_and_reports_terminal_errors(self):
+        c = dict(args=["--model", "file.gguf"])
+        with self.assertRaisesRegex(ValueError, "1,024"):
+            M.strata.updated(c, {"--context": "1023"}, [])
+        self.assertEqual(M.context_limit(M.strata.updated(c, {"--context": "1024"}, [])), 1024)
+        with mock.patch.object(M.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 2, "", "usage: strata launch\nstrata launch: error: invalid context\n")):
+            with self.assertRaisesRegex(ValueError, "invalid context"):
+                M.strata.run(["strata"])
+
+    def test_occupied_port_keeps_running_model_and_saved_settings(self):
+        self.running()
+        w = self.w
+        p, c = w.selected()
+        before = p.read_bytes()
+        w.srv["port"] = c["port"]
+        with socket.socket() as sock, mock.patch.object(w, "stop_service") as stop:
+            w.rows["cfg:port"].set("65536")
+            w.restart()
+            self.assertEqual(p.read_bytes(), before)
+            sock.bind(("127.0.0.1", 0))
+            sock.listen()
+            port = sock.getsockname()[1]
+            w.rows["cfg:port"].set(str(port))
+            w.restart()
+            self.assertEqual(p.read_bytes(), before)
+            self.assertFalse(w.prepare_start(p, dict(c, port=port)))
+            stop.assert_not_called()
+            w.srv["port"] = port
+            stop.side_effect = sock.close
+            self.assertTrue(w.prepare_start(p, dict(c, port=port)))
+            stop.assert_called_once()
+
+    def test_cancel_strata_while_checking_leaves_server_alone(self):
+        w = self.w
+        self.running()
+        w.launching = M.strata.Launch()
+        w.update_buttons()
+        self.assertFalse(w.cancel_launch.isHidden())
+        w.cancel_launch.click()
+        with mock.patch.object(w, "stop_service") as stop:
+            w.strata_plan(*w.selected(), "")
+            stop.assert_not_called()
+        self.assertIsNone(w.launching)
+
+    def test_strata_cancel_after_engine_load_stops_only_the_new_instance(self):
+        w = self.w
+        w.launching = M.strata.Launch()
+        w.cancel_strata()
+        path, _ = w.selected()
+        record = dict(instance="new", profile="launch-test", pid=os.getpid(), created=M.psutil.Process().create_time())
+        w.background.run = lambda fn, done: done(fn())
+        with mock.patch.object(M.strata, "stop") as stop:
+            w.strata_done(path, record)
+            stop.assert_called_once_with(dict(record, config=path.name))
+        self.assertFalse(M.started())
+        self.assertIsNone(w.launching)
+
+    def test_downloaded_model_rejected_by_strata_keeps_files_and_shows_reason(self):
+        run = I.SetupRun(self.w.setup_log)
+        finished = []
+        run.finished.connect(lambda code, config: finished.append((code, config)))
+        file = SANDBOX / "downloaded.gguf"
+        file.touch()
+        with mock.patch.object(I, "download"), mock.patch.object(M.strata, "plan", side_effect=ValueError("Unknown build")):
+            run.fetch("o/r", [], SANDBOX, ROOT, None, complete=lambda: M.strata.register(file))
+            end = time.monotonic() + 5
+            while not finished and time.monotonic() < end:
+                app.processEvents()
+        self.assertEqual(finished, [(1, None)])
+        self.assertTrue(file.is_file())
+        self.assertIn("Unknown build", run.detail.text())
+        self.assertFalse(run.running())
+
+    def test_chat_hides_image_action_for_text_only_servers(self):
+        for enabled in (False, True):
+            chat = M.Chat(dict(port=19999, health={"model": "active", "images": enabled}, runtime="Strata", label="test"))
+            self.addCleanup(chat.close)
+            self.assertEqual(b'id="attach" type="button" hidden' in chat.page, not enabled)
+
     def test_llamacpp_reports_loaded_context_only_for_the_selected_model(self):
-        props = {"model_alias": "one", "default_generation_settings": {"n_ctx": 128}, "build_info": "b123"}
+        props = {"model_alias": "one", "default_generation_settings": {"n_ctx": 128}, "build_info": "b123",
+                 "modalities": {"vision": False}}
         self.assertIsNone(llamacpp.health(props, {"model_name": "two"}))
         status = llamacpp.health(props, {"model_name": "one"})
+        self.assertFalse(status["images"])
         self.assertEqual((status["max_context"], status["build_info"]), (128, "b123"))
 
     def test_downloads_run_side_by_side_and_the_rest_stays_usable(self):
@@ -962,6 +1234,41 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(stopped, runs)
         e.accept.assert_called_once()
 
+    def test_chat_browser_fallback_is_local_and_bound_to_the_running_model(self):
+        self.running()
+        self.w.srv.update(since=1, port=19999, health={"model": "active"}, runtime="PolyStrata",
+                          label="A <test>", key="test-runtime-key")
+        self.w.update_buttons()
+        self.addCleanup(self.w.close_chat)
+        with mock.patch.dict(sys.modules, {"PyQt6.QtWebEngineWidgets": None}), \
+                mock.patch.object(M.QDesktopServices, "openUrl", return_value=True) as opened:
+            self.w.chat_btn.click()
+        chat = self.w.chat
+        self.assertEqual(opened.call_args.args[0].toString(), chat.url)
+        self.assertEqual(chat.server_address[0], "127.0.0.1")
+        self.assertEqual(chat.model, "active")
+        with urllib.request.urlopen(chat.url, timeout=2) as page:
+            body = page.read().decode()
+            self.assertIn("A &lt;test&gt;", body)
+            self.assertNotIn(self.w.srv["key"], body)
+        self.assertTrue(chat.matches(dict(self.w.srv, health=None)))
+        self.assertFalse(chat.matches(dict(self.w.srv, since=2)))
+        self.assertFalse(chat.matches(dict(self.w.srv, health={"model": "other"})))
+        self.w.close_chat()
+        self.assertEqual(chat.socket.fileno(), -1)
+
+    def test_chat_rejects_other_origins_and_remote_images(self):
+        chat = M.Chat(dict(port=19999, health={"model": "active"}, runtime="llama.cpp", label="test"))
+        self.addCleanup(chat.close)
+        for origin, image, status in [("https://example.org", None, 403),
+                                      ("http://" + chat.host, "https://example.org/image.png", 400)]:
+            req = urllib.request.Request(chat.url, json.dumps([{"text": "test", "image": image}]).encode(),
+                                         {"Origin": origin, "Content-Type": "application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(req, timeout=2)
+            self.assertEqual(error.exception.code, status)
+            error.exception.close()
+
     def test_right_click_on_a_model_opens_its_actions(self):
         self.w.show()
         item = self.w.cards[self.w.cur]
@@ -972,7 +1279,7 @@ class StudioTest(unittest.TestCase):
         with mock.patch.object(QMenu, "exec", lambda menu, *a: seen.append(menu)):
             app.sendEvent(self.w.models.viewport(), event)
         actions = {a.text(): a for a in seen[0].actions()}
-        self.assertTrue({"Start", "Stop", "Open chat", "Show in folder", "Copy model path",
+        self.assertTrue({"Start", "Stop", "Open chat", "Chat in browser", "Show in folder", "Copy model path",
                          "Copy settings path", "Remove from list…"} <= actions.keys())
         actions["Copy model path"].trigger()
         self.assertEqual(app.clipboard().text(), M.model_path(self.w.selected()[1]))

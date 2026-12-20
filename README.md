@@ -1,6 +1,6 @@
 # PolyStudio
 
-PolyStudio is a desktop app for running and benchmarking local GGUF models. Use [llama.cpp](https://github.com/ggml-org/llama.cpp), [PolyStrata](https://github.com/simplexai-labs/PolyStrata) or both. You can compare the two runtimes on one model file and keep separate settings for each.
+PolyStudio is a desktop app for running and benchmarking local models. Use [llama.cpp](https://github.com/ggml-org/llama.cpp), [PolyStrata](https://github.com/simplexai-labs/PolyStrata) or [Strata](https://github.com/Niko1221/Strata). Compare runtimes on the same GGUF files with separate settings for each.
 
 ![Qwen3 running in PolyStudio with model details and llama.cpp settings](screenshots/main.png)
 
@@ -21,8 +21,9 @@ Windows and macOS builds include Python and the app dependencies. Both are unsig
 1. Open **Runtimes** and set up one runtime.
    - **llama.cpp** — Choose **Install llama.cpp** and pick a build for your hardware. In PolyStudio 0.1.0, extract a [llama.cpp build](https://github.com/ggml-org/llama.cpp/releases) first. Use **Choose llama-server…** to select an existing executable. PolyStudio also looks on your `PATH`.
    - **PolyStrata** — Choose **Install PolyStrata…** or select an existing installation. Its catalog recommends model sizes based on your hardware.
-2. Open **Download models** to search Hugging Face and choose a size. Already have a model? Use **Import GGUF…** and select the first file if the model is split into parts.
-3. In **My models**, select the model and click **Start**. Once the server is ready, click **Open chat** to chat in your browser.
+   - **Strata** — Install [Strata Terminal](https://github.com/Niko1221/Strata/blob/main/docs/TERMINAL_LAUNCH.md#install-one-line). Studio detects `strata` on your `PATH` or you can select it with **Choose Strata Terminal…**.
+2. Open **Download models** to search Hugging Face and choose a size. Already have a model? Use **Import model…** for a GGUF or a native `.strata` pack. For split GGUFs, select the first file.
+3. In **My models**, select the model and click **Start**. Once the server is ready, click **Open chat** to chat in PolyStudio. Choose **Open in browser** for a separate conversation. Without Qt WebEngine, chat opens directly in your browser.
 
 Use **Stop** when you’re done. Closing the window can leave the model running.
 
@@ -30,20 +31,20 @@ Use **Stop** when you’re done. Closing the window can leave the model running.
 
 In **Benchmarks**, choose a model and runtime, then run **Short**, **Long** or **Both**. PolyStudio warms up the model and reports median prompt processing and generation speeds across three runs by default.
 
-To compare runtimes, add settings for the second runtime under **My models**. Run the same benchmark with the same context length and compare the results in your local history.
+To compare runtimes, add another runtime under **My models**. Run the same benchmark with the same context length and compare the results in your local history.
 
 ![Benchmark results for short and long prompts with three runs each](screenshots/benchmarks.png)
 
 ## Updates
 
-PolyStudio checks GitHub for new releases at startup and once an hour. Click the PolyStudio version at the bottom of the sidebar to read release notes, check for updates or update and restart the app. Manage llama.cpp and PolyStrata separately in **Runtimes**. If you have 0.1.0, install the next release manually once to get the updater.
+PolyStudio checks GitHub for new releases at startup and once an hour. Click the PolyStudio version at the bottom of the sidebar to read release notes, check for updates or update and restart the app. Manage llama.cpp and PolyStrata separately in **Runtimes**. Strata Terminal manages its own updates. If you have 0.1.0, install the next release manually once to get the updater.
 
 ## Run from source
 
 With Python 3.10 or later, run these commands from the repository folder in a virtual environment. On Windows, use `python` in place of `python3`.
 
 ```sh
-python3 -m pip install PyQt6 psutil
+python3 -m pip install PyQt6 PyQt6-WebEngine psutil
 python3 manager.py
 ```
 

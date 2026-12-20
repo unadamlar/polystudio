@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 PYTHONS = ROOT / "build/python"
 FILES = ["manager.py", "installer.py", "benchmark.py", "schema.py", "look.py", "llamacpp.py",
-         "model_files.py", "updates.py", "polystudio.svg"]
+         "model_files.py", "profiles.py", "polystrata.py", "strata.py", "updates.py", "chat.py", "chat.html", "polystudio.svg"]
 
 
 def icon(path, size):
@@ -46,7 +46,8 @@ def bundle(folder, platform, arch, version):
         config.write_text("import sys\n" + data.replace(prefix, '" + sys.base_prefix + "'))
     site = python / ("Lib/site-packages" if windows else "lib/python3.12/site-packages")
     subprocess.run(["uv", "pip", "install", "--target", site, "--python-version", "3.12",
-                    "--python-platform", target, "--only-binary", ":all:", "PyQt6", "psutil", "certifi"], check=True)
+                    "--python-platform", target, "--only-binary", ":all:", "PyQt6", "PyQt6-WebEngine",
+                    "psutil", "certifi"], check=True)
     shutil.rmtree(site / "bin", ignore_errors=True)  # Qt developer scripts point to the build machine
     shutil.rmtree(site / "PyQt6/Qt6/qml")
     (folder / "VERSION").write_text(f"v{version}\n")
