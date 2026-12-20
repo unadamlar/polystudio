@@ -1520,15 +1520,16 @@ class Manager(QWidget):
         self.setup_studio_dialog()
         self.pages.currentChanged.connect(lambda i: self.nav[i].setChecked(True))
         self.pages.currentChanged.connect(self.check_runtime_page)
-        workspace = QHBoxLayout()
-        workspace.setSpacing(0)
+        self.workspace = workspace = QSplitter(childrenCollapsible=False)
+        side.installEventFilter(self)
         workspace.addWidget(side)
-        workspace.addWidget(self.pages, 1)
+        workspace.addWidget(self.pages)
+        workspace.setStretchFactor(1, 1)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         root.addWidget(top)
-        root.addLayout(workspace, 1)
+        root.addWidget(workspace, 1)
 
         for control in self.findChildren((QComboBox, QSpinBox, QSlider)):
             control.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -1546,7 +1547,9 @@ class Manager(QWidget):
         st = QSettings("polystrata", "manager")
         if (geo := st.value("geometry")):
             self.restoreGeometry(geo)
-        for name in ("split", "vsplit"):
+        width = 234 if self.width() < 1180 else 272
+        workspace.setSizes([width, self.width() - width])
+        for name in ("workspace", "split", "vsplit"):
             if (state := st.value(name)):
                 getattr(self, name).restoreState(state)
         self.expand_logs(False)
@@ -1562,8 +1565,6 @@ class Manager(QWidget):
         super().resizeEvent(event)
         padding = 8 if self.height() < 700 else 15
         self.header.setContentsMargins(22, padding, 20, padding)
-        self.sidebar.setFixedWidth(234 if self.width() < 1180 else 272)
-        self.brand.setFixedWidth(self.sidebar.width() - 12)
         self.meta_grid.setVerticalSpacing(5 if self.height() < 790 else 9)
 
     def first_output(self):
@@ -1587,6 +1588,8 @@ class Manager(QWidget):
             self.vsplit.setSizes([self.vsplit.height(), self.tabs.height()])
 
     def eventFilter(self, control, event):
+        if control is self.sidebar and event.type() == QEvent.Type.Resize:
+            self.brand.setFixedWidth(event.size().width() - 12)
         if event.type() == QEvent.Type.FocusOut and (self.only_changed.isChecked() or self.only_off_rec.isChecked()
                                                       or self.search.text()):
             QTimer.singleShot(0, self.refilter)
@@ -3437,6 +3440,7 @@ class Manager(QWidget):
         self.benchmarks.cancel()
         st = QSettings("polystrata", "manager")
         st.setValue("geometry", self.saveGeometry())
+        st.setValue("workspace", self.workspace.saveState())
         st.setValue("split", self.split.saveState())
         st.setValue("vsplit", self.vsplit.saveState() if self.log_toggle.isChecked() else self.open_log_state)
         if self.pending_update:
