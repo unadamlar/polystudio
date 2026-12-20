@@ -1,10 +1,12 @@
 """Base Strata Terminal owns its engines, launch presets and detached servers."""
 import json
 import os
+import platform
 import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -16,6 +18,8 @@ from model_files import by_flag, model_path
 from schema import INKLING, QWEN4, Setting
 
 NAME = "Strata"
+REPO = "Niko1221/Strata"
+FEED = f"https://github.com/{REPO}/releases/latest/download"
 SETTINGS_KEY = "strata/exe"
 # Terminal 0.2.35's GGUF importer checks architecture first, then the exact build.
 GGUF_ARCHS = {*INKLING, *QWEN4, "qwen35moe", "hy_v4_flash", "nemochonk"}
@@ -32,25 +36,105 @@ SECTIONS = [
 ]
 
 
+def target():
+    machine = platform.machine().lower()
+    if sys.platform == "win32":
+        machine = os.getenv("PROCESSOR_ARCHITEW6432", machine).lower()
+        return "windows-x86_64" if machine in ("amd64", "x86_64") else ""
+    if sys.platform == "darwin":
+        return "macos-arm64" if machine in ("arm64", "aarch64") else ""
+    if sys.platform == "linux":
+        if machine in ("amd64", "x86_64"):
+            return "linux-x86_64"
+    return ""
+
+
 def executable():
+    if not target():
+        return ""
     saved = QSettings("polystrata", "manager").value(SETTINGS_KEY)
-    if saved:
-        return shutil.which(saved) or ""
-    return shutil.which("strata") or shutil.which(str(Path.home() / ".local/bin/strata")) or ""
+    if saved and (exe := shutil.which(saved)):
+        return exe
+    if os.name == "nt":
+        local = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData/Local")
+        installed = local / "Strata/terminal/current/bin/strata.cmd"
+    else:
+        installed = Path.home() / ".local/bin/strata"
+    return shutil.which("strata") or shutil.which(str(installed)) or ""
 
 
-def available(arch):
-    return (not arch or arch in GGUF_ARCHS) and bool(executable())
+def compatible(report):
+    if not report:
+        return True
+    engine = report["engine"]
+    return bool(engine.get("installed") or report.get("shape_engines")
+                or engine["status"] not in ("none-for-this-pc", "wrong-make", "not-in-feed"))
+
+
+def cli(exe, *args):
+    # Avoid passing model paths through cmd.exe when Terminal ships its own Python.
+    path = Path(exe)
+    if path.name.lower() == "strata.cmd":
+        root = path.parent.parent
+        python = root / "python/python.exe"
+        if python.is_file() and (root / "strata.py").is_file():
+            return [str(python), "-E", "-s", "-X", "utf8", str(root / "strata.py"), *args]
+    return [str(exe), *args]
 
 
 def version(exe):
     try:
-        text = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5,
+        text = subprocess.run(cli(exe, "--version"), capture_output=True, encoding="utf-8", errors="replace", timeout=12,
                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0).stdout
     except (OSError, subprocess.TimeoutExpired):
         return ""
     match = re.search(r"^strata (\S+)", text, re.MULTILINE)
     return match[1] if match else ""
+
+
+def check(exe):
+    report = run([exe, "update", "--check", "--json", "--feed", FEED], timeout=90)
+    if (not report.get("feed", {}).get("trusted_by") or not report.get("hardware")
+            or not all(report.get(k, {}).get("status") for k in ("engine", "control"))):
+        raise ValueError("Strata did not return a verified release and hardware report.")
+    return report
+
+
+def update_info(report):
+    engine = report["engine"]
+    parts = [report["control"], engine, *report.get("shape_engines", [])]
+    pending = [p for p in parts if p["status"] in ("available", "failed-before")
+               or (p["status"] == "install" and p.get("damaged"))]
+    size = sum(p.get("download_bytes", 0) for p in pending)
+    status = "Update available" if pending else "Up to date"
+    if size:
+        status += f" · {size / 1e6:.0f} MB"
+    backend = (report["hardware"].get("backend") or "").upper().replace("METAL", "Metal")
+    notes = [backend] if backend else []
+    if engine.get("installed"):
+        notes.append(f"Engine {engine['installed']['version']}")
+    if engine["status"] == "install" and not engine.get("damaged"):
+        notes.append("The engine downloads when you first start a model.")
+    if not compatible(report):
+        notes.append(engine.get("note") or "No matching engine for this GPU and driver. Try llama.cpp.")
+        if not pending:
+            status = "No matching engine"
+    if engine["status"] == "failed-before":
+        notes.append("The new engine failed its last test. Updating will try it again.")
+    if report["control"]["status"] == "not-in-feed" and not pending:
+        status = "No Terminal update for this platform"
+    return status, " · ".join(notes), bool(pending)
+
+
+def update_args(exe, report):
+    args = cli(exe, "update", "--yes", "--output", "jsonl", "--feed", FEED)
+    # First launch chooses the engine for the actual model.
+    engine = report["engine"]
+    if engine["status"] == "failed-before":
+        args.append("--force")
+    if not engine.get("installed") and not engine.get("damaged") and not report.get("shape_engines"):
+        args.append("--no-engine")
+    return args
 
 
 def log_path(profile):
@@ -166,7 +250,7 @@ class Launch:
             self.started = time.monotonic()
             self.log = log_path("launch-" + cmd[cmd.index("--save-preset") + 1])
         with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              text=True, start_new_session=os.name != "nt",
+                              encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0) as proc:
             while True:
                 try:
@@ -198,8 +282,9 @@ class Launch:
 
 
 def run(cmd, timeout=None, launch=None):
+    cmd = cli(*cmd)
     result = launch.execute(cmd, timeout) if launch else subprocess.run(
-        cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+        cmd, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     try:
         data = json.loads(result.stdout)

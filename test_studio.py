@@ -873,6 +873,76 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(self.w.only_off_rec.isChecked())
         self.assertEqual(poly.read_bytes(), saved)
 
+    def test_first_start_without_any_runtime(self):
+        with mock.patch.object(M, "ROOT", SANDBOX / "absent"), mock.patch.object(llamacpp, "executable", return_value=""), \
+                mock.patch.object(M.Manager, "check_updates"):
+            empty = M.Manager()
+        self.addCleanup(empty.deleteLater)
+        empty.timer.stop()
+        empty.update_timer.stop()
+        self.assertIn("Choose a runtime", empty.discover.prompt.text())
+
+    def test_strata_runtime_setup_and_retry(self):
+        w = self.w
+        w.background.run = lambda fn, done: done(fn())
+        with mock.patch.object(M, "graphics_cards", return_value=["RTX 4070"]), \
+                mock.patch.object(M.updates, "strata_package", return_value={"size": 97000000}):
+            w.refresh_strata()
+        self.assertIn("RTX 4070", w.strata_note.text())
+        self.assertIn("97 MB", w.strata_status.text())
+        with mock.patch.object(w, "install_strata") as install:
+            w.strata_update.click()
+            install.assert_called_once_with()
+        w.strata_checked("", "", OSError("offline"))
+        self.assertFalse(w.retry_strata.isHidden())
+        self.assertTrue(w.strata_update.isHidden())
+        with mock.patch.object(M.strata, "target", return_value=""):
+            w.refresh_strata()
+        self.assertTrue(w.strata_update.isHidden())
+        self.assertTrue(w.choose_strata_btn.isHidden())
+
+    @mock.patch.object(M.strata, "executable", return_value=sys.executable)
+    def test_strata_hardware_and_component_updates(self, _exe):
+        w = self.w
+        report = dict(control=dict(status="available", download_bytes=44000000),
+                      engine=dict(status="install", download_bytes=800000000), hardware=dict(backend="metal"))
+        w.strata_checked(sys.executable, "0.2.34", report)
+        self.assertIn("44 MB", w.strata_status.text())
+        self.assertIn("Metal", w.strata_note.text())
+        self.assertIn("--no-engine", M.strata.update_args(sys.executable, report))
+        with mock.patch.object(w.strata_run, "update_strata") as update:
+            w.strata_update.click()
+            update.assert_called_once_with(sys.executable, report)
+        report["control"]["status"] = "current"
+        report["engine"] = dict(status="none-for-this-pc")
+        w.strata_checked(sys.executable, "0.2.35", report)
+        self.assertIn("No matching engine", w.strata_note.text())
+        self.assertNotIn("Strata", w.import_runtimes("qwen4exp"))
+        self.assertTrue(w.strata_update.isHidden())
+        report["engine"] = dict(status="current", installed=dict(version="1"))
+        report["shape_engines"] = [dict(status="available", download_bytes=9000000)]
+        w.strata_checked(sys.executable, "0.2.35", report)
+        self.assertIn("9 MB", w.strata_status.text())
+        self.assertNotIn("--no-engine", M.strata.update_args(sys.executable, report))
+        self.assertIn("Strata", w.import_runtimes("qwen4exp"))
+
+    def test_strata_install_preserves_selection_on_failure_and_cancel(self):
+        w = self.w
+        with mock.patch.object(w, "refresh_strata"), mock.patch.object(w, "fetch_release") as fetch, \
+                mock.patch.object(M, "QSettings") as settings, mock.patch.object(w, "import_gguf") as resume:
+            w.install_strata("model.strata")
+            done = fetch.call_args.args[-1]
+            done(ValueError("wrong checksum"))
+            w.strata_run.stopping = True
+            done(InterruptedError())
+            settings.return_value.setValue.assert_not_called()
+            resume.assert_not_called()
+            w.strata_run.stopping = False
+            with mock.patch.object(w, "strata_checked"), mock.patch.object(w, "refresh_models"):
+                done((Path("new"), "1", dict(engine=dict(status="install"))))
+            settings.return_value.setValue.assert_called_once_with(M.strata.SETTINGS_KEY, "new")
+            resume.assert_called_once_with("model.strata", "Strata")
+
     @mock.patch.object(M.strata, "executable", return_value=sys.executable)
     def test_strata_shared_weights_and_independent_profiles(self, _exe):
         w = self.w
@@ -1023,7 +1093,7 @@ class StudioTest(unittest.TestCase):
                         "siblings": [{"rfilename": "Muse-Q4_K_M.gguf", "size": 1000}]})
         self.assertEqual(d.runtime.findData("strata"), -1)
         self.assertEqual(d.download.text(), "Set up llama.cpp")
-        with mock.patch.object(w, "check_llama"), mock.patch.object(w, "check_poly"):
+        with mock.patch.object(w, "check_llama"), mock.patch.object(w, "check_poly"), mock.patch.object(w, "refresh_strata"):
             d.install()
             self.assertEqual(w.pages.currentIndex(), 3)
         model = SANDBOX / "unknown-build.gguf"
@@ -1325,6 +1395,27 @@ class StudioTest(unittest.TestCase):
 
 
 class DownloadTest(unittest.TestCase):
+    def test_strata_platform_packages(self):
+        for system, machine, target in [("win32", "AMD64", "windows-x86_64"), ("darwin", "arm64", "macos-arm64"),
+                                        ("linux", "x86_64", "linux-x86_64"), ("darwin", "x86_64", "")]:
+            with self.subTest(system=system, machine=machine), mock.patch.object(sys, "platform", system), \
+                    mock.patch.object(M.strata.platform, "machine", return_value=machine):
+                self.assertEqual(M.strata.target(), target)
+                if target:
+                    suffix = "zip" if system == "win32" else "tar.gz"
+                    line = f"{target} 1.2.3 strata-control-1.2.3-{target}.{suffix} {'a'*64} 42"
+                    with mock.patch.object(urllib.request, "urlopen", return_value=io.BytesIO(line.encode())):
+                        self.assertEqual(M.updates.strata_package(target)["size"], 42)
+
+    def test_strata_rejects_bad_download_before_running_it(self):
+        folder = Path(tempfile.mkdtemp(dir=SANDBOX))
+        asset = dict(name="package", size=3, digest="sha256:" + "a"*64)
+        with mock.patch.object(urllib.request, "urlopen", return_value=io.BytesIO(b"bad")), \
+                mock.patch.object(M.strata, "version") as launch, self.assertRaisesRegex(ValueError, "checksum"):
+            M.updates.install_strata(folder, mock.Mock(), lambda: False, asset=asset)
+        launch.assert_not_called()
+        self.assertFalse(list(folder.iterdir()))
+
     def test_only_complete_models_are_listed(self):
         names = ["q-00002-of-00002.gguf", "q-00001-of-00002.gguf", "mmproj.gguf", "model-imatrix.gguf",
                  "bad-00001-of-00003.gguf", "mtp-Q8_0.gguf", "alt/other.gguf"]

@@ -132,11 +132,28 @@ def graphics_cards():
             return cards
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
+    if WINDOWS or (sys.platform == "darwin" and strata.target()):
+        cmd = (["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"] if not WINDOWS else
+               ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name"])
+        try:
+            names = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=10,
+                                   check=True, **NO_WINDOW).stdout.strip()
+            if names:
+                return names.splitlines()
+        except (OSError, subprocess.SubprocessError):
+            pass
     cards = []
-    for v in Path("/sys/class/drm").glob("card[0-9]/device/mem_info_vram_total"):
-        gb = int(v.read_text()) / 2**30
-        if gb >= 2:                                     # leaves out integrated graphics
-            cards.append(f"AMD Radeon, {gb:.0f} GB")
+    for device in Path("/sys/class/drm").glob("card[0-9]/device"):
+        try:
+            vendor = (device / "vendor").read_text().strip()
+            if vendor == "0x1002":
+                gb = int((device / "mem_info_vram_total").read_text()) / 2**30
+                cards.append(f"AMD Radeon, {gb:.0f} GB" if gb >= 2 else "AMD Radeon")
+            elif vendor == "0x8086":
+                cards.append("Intel graphics")
+        except (OSError, ValueError):
+            continue
     return cards
 
 
@@ -664,6 +681,10 @@ def start_setup(proc, root, *args, env=None):
             e.insert(k, v)
         proc.setProcessEnvironment(e)
     proc.setWorkingDirectory(str(Path(root) / "terminal"))
+    start_group(proc, program, args)
+
+
+def start_group(proc, program, args):
     if hasattr(proc, "setUnixProcessParameters"):
         proc.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
     elif not WINDOWS:                                   # Qt before 6.6 (Debian 12, Ubuntu 22.04)
@@ -761,20 +782,37 @@ class SetupRun(QWidget):
         self.ended(0, config)
 
     def start(self, root, args, env=None):
+        self.begin("Starting setup…", f"$ ./setup.sh {' '.join(args)}")
+        start_setup(self.proc, root, *args, "--output", "jsonl", env=env)
+
+    def update_strata(self, exe, report):
+        program, *args = strata.update_args(exe, report)
+        self.begin("Updating Strata…", "Updating Strata from its signed release feed")
+        self.result = {"message": "Strata did not confirm the update. Check Activity."}
+        start_group(self.proc, program, args)
+
+    def begin(self, step, message):
+        self.stopping = False
+        self.last = None
         self.result, self.config, self.buf = None, None, b""
         self.stop_btn.show()
-        self.set_step("Starting setup…")
+        self.set_step(step)
         self.detail.setText("")
         self.bar.setRange(0, 0)                         # busy until the first download reports its size
-        self.log.appendPlainText(f"$ ./setup.sh {' '.join(args)}\n")
+        self.log.appendPlainText(message + "\n")
         self.proc = QProcess(self)
         self.proc.readyReadStandardOutput.connect(self.events)
         self.proc.readyReadStandardError.connect(
             lambda: self.log.appendPlainText(bytes(self.proc.readAllStandardError()).decode(errors="replace")
                                              .replace("\r", "\n").rstrip("\n")))
         self.proc.finished.connect(self.ended)
-        start_setup(self.proc, root, *args, "--output", "jsonl", env=env)
+        self.proc.errorOccurred.connect(self.process_error)
         self.show()
+
+    def process_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.result = {"message": self.proc.errorString()}
+            self.ended(1, None)
 
     def events(self):
         self.buf += bytes(self.proc.readAllStandardOutput())
@@ -787,12 +825,22 @@ class SetupRun(QWidget):
 
     def handle(self, e):
         kind = e.get("event")
-        if kind == "step":
+        if kind == "phase":
+            self.set_step(e.get("message", "Updating Strata…"))
+            self.bar.setRange(0, 0)
+            self.detail.clear()
+        elif kind is None and "ok" in e:
+            self.result = None
+            if not e["ok"]:
+                error = e.get("error") or next((r["error"] for r in e.get("results", []) if r.get("error")), None)
+                message = (error.get("message") if isinstance(error, dict) else error) or "Strata could not finish the update."
+                self.result = {"message": message}
+                self.log.appendPlainText(message)
+        elif kind == "step":
             self.set_step(f"Step {e.get('n')}: {e.get('title', '')}")
             self.bar.setRange(0, 0)
-        elif kind == "progress" and e.get("total_bytes"):
-            total = e["total_bytes"]
-            done = min(e["done_bytes"], total)
+        elif kind == "progress" and (total := e.get("total_bytes") or e.get("total")):
+            done = min(e.get("done_bytes", e.get("done", 0)), total)
             now = time.time()
             if not self.last or self.last[0] != e.get("label"):
                 self.last = (e.get("label"), now, done)
@@ -1453,7 +1501,7 @@ class Discover(QWidget):
         current = self.families.currentItem()
         if current and current.isHidden():
             self.families.setCurrentRow(-1)
-        if not llamacpp.executable() and not self.ps_installed and not strata.executable():
+        if not llamacpp.executable() and not self.ps_installed and not self.host.strata_available(None):
             self.prompt.setText("Choose a runtime under Runtimes.\n"
                                 "You can browse models before choosing a runtime.")
         elif not words:
@@ -1607,7 +1655,7 @@ class Discover(QWidget):
 
     def default_runtime(self, unsupported=False, arch=None):
         poly = self.ps_installed and not unsupported
-        base = strata.available(arch)
+        base = self.host.strata_available(arch)
         if self.chosen_runtime and (self.chosen_runtime != "polystrata" or poly) and (self.chosen_runtime != "strata" or base):
             return self.chosen_runtime
         if llamacpp.executable():
@@ -1723,7 +1771,7 @@ class Discover(QWidget):
             self.runtime.blockSignals(True)
             self.runtime.clear()
             self.runtime.addItem("llama.cpp", "llama.cpp")
-            if strata.available(s.get("arch")):
+            if self.host.strata_available(s.get("arch")):
                 self.runtime.addItem("Strata", "strata")
             if self.ps_installed and not self.unsupported:
                 self.runtime.addItem("PolyStrata", "polystrata")

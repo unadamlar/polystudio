@@ -1,4 +1,4 @@
-"""Version checks and verified release downloads for PolyStudio and llama.cpp."""
+"""Version checks and verified release downloads for Studio and its runtimes."""
 import hashlib
 import json
 import os
@@ -14,6 +14,7 @@ import zipfile
 from contextlib import ExitStack
 from pathlib import Path
 
+import strata
 from installer import NO_WINDOW
 
 STUDIO_REPO = "unadamlar/polystudio"
@@ -89,7 +90,8 @@ def studio_release(installed, checkout=None):
 
 
 def download(repo, tag, asset, archive, progress, stopped):
-    url = f"https://github.com/{repo}/releases/download/{tag}/{asset['name']}"
+    release = f"download/{tag}" if tag else "latest/download"
+    url = f"https://github.com/{repo}/releases/{release}/{asset['name']}"
     digest = hashlib.sha256()
     with urllib.request.urlopen(url, timeout=60) as response, archive.open("wb") as out:
         while chunk := response.read(1 << 20):
@@ -99,7 +101,62 @@ def download(repo, tag, asset, archive, progress, stopped):
             digest.update(chunk)
             progress(out.tell(), asset["size"])
     if archive.stat().st_size != asset["size"] or "sha256:" + digest.hexdigest() != asset["digest"]:
-        raise ValueError("The download did not match GitHub’s checksum.")
+        raise ValueError("The download did not match the release checksum.")
+
+
+def strata_package(target):
+    with urllib.request.urlopen(strata.FEED + "/install-manifest.txt", timeout=20) as response:
+        lines = response.read(65536).decode().splitlines()
+    suffix = "zip" if target.startswith("windows-") else "tar.gz"
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 5 or fields[0] != target:
+            continue
+        _, version, name, sha, size = fields
+        if (re.fullmatch(r"\d+\.\d+\.\d+", version) and name == f"strata-control-{version}-{target}.{suffix}"
+                and re.fullmatch("[0-9a-f]{64}", sha) and size.isdecimal() and int(size) > 0):
+            return dict(name=name, digest="sha256:" + sha, size=int(size), version=version)
+        raise ValueError("Invalid Strata release manifest.")
+    raise ValueError("Strata has no Terminal download for this computer in the current release.")
+
+
+def install_strata(folder, progress, stopped, *, asset=None):
+    target = strata.target()
+    if not target:
+        raise ValueError("Strata does not support this computer.")
+    asset = asset or strata_package(target)
+    if stopped():
+        raise InterruptedError
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        archive, files = Path(temp) / "package", Path(temp) / "files"
+        download(strata.REPO, None, asset, archive, progress, stopped)
+        if stopped():
+            raise InterruptedError
+        if target.startswith("windows-"):
+            with zipfile.ZipFile(archive) as package:
+                package.extractall(files)
+            command = "bin/strata.cmd"
+        else:
+            with tarfile.open(archive) as package:
+                package.extractall(files, filter="data")
+            command = "bin/strata"
+        exe = files / command
+        if not exe.is_file() or (files / "VERSION").read_text().strip() != asset["version"]:
+            raise ValueError("The package does not match the Strata release.")
+        version = strata.version(exe)
+        if not version:
+            raise ValueError("The downloaded Strata Terminal could not start.")
+        if stopped():
+            raise InterruptedError
+        report = strata.check(exe)
+        if stopped():
+            raise InterruptedError
+        dest = folder / asset["version"]
+        if dest.exists():
+            dest = folder / (asset["version"] + "-" + Path(temp).name)
+        files.rename(dest)
+        return dest / command, version, report
 
 
 def stage_studio(work, tag, asset, progress, stopped):

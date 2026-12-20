@@ -39,7 +39,7 @@ from benchmark import Benchmarks  # noqa: E402
 from chat import Chat  # noqa: E402
 from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING  # noqa: E402
 from installer import (NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, Readme, SetupRun, Welcome,  # noqa: E402
-                       data_dir, interrupt, is_install, managed_root, start_setup)
+                       data_dir, graphics_cards, interrupt, is_install, managed_root, start_setup)
 from look import ACCENT, AMBER, GREEN, GREY, RED, InstalledModels, ModelList, icon, style  # noqa: E402
 
 
@@ -156,7 +156,7 @@ def problems(c):
     """What stops this model from starting, in words."""
     out = [f"Model file not found: {f}" for f in model_missing(c)]
     if not Path(c.get("exe", "")).is_file():
-        out.append("Choose Strata Terminal under Runtimes." if runtime(c) is strata else
+        out.append("Install Strata under Runtimes." if runtime(c) is strata else
                    "Choose llama-server under Runtimes." if is_llama(c) else
                    f"Engine not found: {c.get('exe')}. Update PolyStrata to rebuild it.")
     if c.get("tokenizer") and not Path(c["tokenizer"]).exists():
@@ -988,6 +988,7 @@ class Manager(QWidget):
         self.resize(self.screen().availableGeometry().size().boundedTo(QSize(1440, 900)))
         self.cfgs, self.proc, self.loaded, self.loading, self.cur = [], None, None, False, None
         self.srv, self.started_at = {}, None
+        self.strata_report = None
         self.launching = None
         self.close_after_cancel = False
         self.scanning, self.scanned_for, self.mounts, self.checking = False, None, "", False
@@ -1486,7 +1487,7 @@ class Manager(QWidget):
     def busy(self):
         """Work that holds Studio: an update or import, a compile, a benchmark or saving the chat cache."""
         return (self.launching is not None or self.flushing or self.proc is not None or self.pictures_run.running()
-                or self.llama_run.running() or self.studio_run.running() or self.benchmarks.active())
+                or self.llama_run.running() or self.strata_run.running() or self.studio_run.running() or self.benchmarks.active())
 
     def downloading(self):
         """A model download or install is running. The rest of Studio stays usable meanwhile."""
@@ -1607,12 +1608,15 @@ class Manager(QWidget):
                 self.add_runtime.setToolTip("Create separate settings for the same model files.")
                 self.add_runtime.show()
 
+    def strata_available(self, arch):
+        return (not arch or arch in strata.GGUF_ARCHS) and strata.compatible(self.strata_report) and bool(strata.executable())
+
     def import_runtimes(self, arch):
         choices = ["llama.cpp"]
         known = (self.discover.cat or {}).get("architectures")
         if is_install(ROOT) and (not known or not arch or arch in known):
             choices.append("PolyStrata")
-        if strata.available(arch):
+        if self.strata_available(arch):
             choices.append("Strata")
         return choices
 
@@ -2575,14 +2579,18 @@ class Manager(QWidget):
         self.update_btn.setVisible(show_update)
         self.app_check_btn.setEnabled(not self.proc and not self.checking and not self.studio_run.running())
         self.check_btn.setEnabled(not busy and not self.runtime_checks)
+        self.retry_strata.setEnabled(not busy)
         self.channel.setEnabled(not busy and not self.checking)
         self.poly_update.setEnabled(not installing and "poly" not in self.runtime_checks)
         for button in (self.llama_update, self.llama_target):
             button.setEnabled(not installing and not src and "llama" not in self.runtime_checks)
-        for button in (self.choose_server, self.choose_strata_btn, self.poly_folder, self.poly_install):
+        for button in (self.choose_server, self.poly_folder, self.poly_install):
             button.setEnabled(not installing and not src)
-        reason = ("Wait for downloads to finish before installing or updating." if self.downloading() else
-                  "Stop the server to update llama.cpp or change installations." if src else
+        for button in (self.choose_strata_btn, self.strata_update):
+            button.setEnabled(not installing and not src and "strata" not in self.runtime_checks)
+        reason = ("Wait for Strata to finish before starting another update." if self.strata_run.running() else
+                  "Wait for downloads to finish before installing or updating." if self.downloading() else
+                  "Stop the server to change installations or update llama.cpp or Strata." if src else
                   "Wait for the current task to finish before installing or updating." if busy and not (self.llama_run.running() or self.studio_run.running()) else "")
         self.runtime_note.setText(reason)
         self.runtime_note.setVisible(bool(reason))
@@ -2785,14 +2793,21 @@ class Manager(QWidget):
         if not installed:
             self.poly_status.setText("Not installed")
 
-        self.choose_strata_btn = QPushButton("Choose Strata Terminal…")
+        self.strata_update = QPushButton("Install Strata", objectName="primary")
+        self.strata_update.clicked.connect(self.update_strata)
+        self.choose_strata_btn = QPushButton("Use existing Terminal…")
         self.choose_strata_btn.clicked.connect(self.choose_strata)
-        guide = QPushButton("Installation guide")
-        guide.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(
-            "https://github.com/Niko1221/Strata/blob/main/docs/TERMINAL_LAUNCH.md#install-one-line")))
-        self.strata_status, note, self.strata_path = section("Strata", self.choose_strata_btn, guide)
-        note.setText("Strata Terminal manages its own engines. Use strata update to update them.")
-        self.refresh_strata()
+        self.retry_strata = QPushButton("Retry check", objectName="primary", accessibleName="Retry Strata update check")
+        self.retry_strata.clicked.connect(self.refresh_strata)
+        self.retry_strata.hide()
+        self.strata_status, self.strata_note, self.strata_path = section(
+            "Strata", self.retry_strata, self.strata_update, self.choose_strata_btn)
+        self.strata_cards = ""
+        self.strata_asset = self.checked_strata = None
+        self.strata_run = SetupRun(self.setup_log)
+        self.strata_run.hide()
+        self.strata_run.finished.connect(self.strata_updated)
+        layout.addWidget(self.strata_run)
 
         activity = QPlainTextEdit(readOnly=True, accessibleName="Activity")
         activity.setDocument(self.setup_log.document())
@@ -2811,14 +2826,113 @@ class Manager(QWidget):
         return scroll
 
     def refresh_strata(self):
+        if "strata" in self.runtime_checks or self.strata_run.running():
+            return
+        self.strata_asset = None
+        self.strata_update.hide()
+        self.retry_strata.hide()
+        self.strata_path.clear()
+        self.strata_note.clear()
+        target = strata.target()
+        self.choose_strata_btn.setVisible(bool(target))
+        if not target:
+            self.strata_status.setText("Unavailable")
+            self.strata_note.setText("Strata requires Apple silicon. Use llama.cpp on this Mac." if sys.platform == "darwin"
+                                     else "Strata does not support this platform. Try llama.cpp.")
+            return
         exe = strata.executable()
-        self.strata_status.setText("Detected" if exe else "Not installed")
-        self.strata_path.setText(exe or "Install Strata Terminal or select its command.")
-        if exe:
-            def checked(version):
-                if exe == strata.executable() and isinstance(version, str):
-                    self.strata_status.setText(html.escape(version) or "Check executable")
-            self.background.run(lambda: strata.version(exe), checked)
+        if self.checked_strata != exe:
+            self.strata_report = None
+        self.checked_strata = exe
+        self.runtime_checks.add("strata")
+        self.strata_status.setText("Checking…")
+        self.strata_path.setText(exe)
+        self.update_buttons()
+
+        def detect():
+            return ", ".join(graphics_cards()), strata.version(exe) if exe else ""
+
+        def detected(result):
+            cards, version = result if not isinstance(result, Exception) else ("", "")
+            self.strata_cards = cards
+            self.strata_note.setText(cards or ("Checking your GPU…" if exe else "Strata will check your GPU during installation."))
+            update_status(self.strata_status, version or ("Version unknown" if exe else "Not installed"), "Checking…")
+            self.background.run(lambda: strata.check(exe) if version else updates.strata_package(target),
+                                lambda report: self.strata_checked(exe, version, report))
+
+        self.background.run(detect, detected)
+
+    def strata_checked(self, exe, version, report):
+        self.runtime_checks.discard("strata")
+        if exe != strata.executable():
+            return self.refresh_strata()
+        self.checked_strata = exe
+        self.strata_path.setText(exe)
+        self.retry_strata.setVisible(isinstance(report, Exception))
+        self.strata_update.setText("Reinstall Strata" if exe else "Install Strata")
+        if isinstance(report, Exception):
+            self.strata_report = None
+            status = "Couldn’t check for updates" if version else "Download unavailable"
+            self.strata_note.setText(" · ".join(filter(None, (self.strata_cards, str(report)))))
+            self.strata_update.setVisible(bool(version))
+        elif not version:
+            self.strata_asset = report
+            status = f"{report['size'] / 1e6:.0f} MB"
+            self.strata_update.show()
+        else:
+            self.strata_report = report
+            status, note, pending = strata.update_info(report)
+            self.strata_note.setText(" · ".join(filter(None, (self.strata_cards, note))))
+            self.strata_update.setText("Update Strata")
+            self.strata_update.setVisible(pending)
+            if self.cur in self.cards:
+                self.show_profiles()
+            if self.discover.selected():
+                self.discover.size_changed(self.discover.sizes.currentItem())
+        update_status(self.strata_status, version or ("Version unknown" if exe else "Not installed"), status)
+        self.update_buttons()
+
+    def update_strata(self):
+        if self.busy() or self.downloading() or self.srv.get("source"):
+            return
+        if self.checked_strata != strata.executable():
+            return self.refresh_strata()
+        self.strata_update.hide()
+        if self.strata_report:
+            self.strata_status.setText("Updating…")
+            self.strata_run.update_strata(self.checked_strata, self.strata_report)
+            self.update_buttons()
+            return
+        self.install_strata()
+
+    def install_strata(self, imported=None):
+        folder = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)) / "polystudio/strata"
+
+        def finished(result):
+            if self.strata_run.stopping:
+                return self.refresh_strata()
+            if isinstance(result, Exception):
+                QMessageBox.warning(self, "Strata", f"Couldn’t install Strata. Your selection is unchanged.\n{result}")
+                return self.refresh_strata()
+            exe, version, report = result
+            QSettings("polystrata", "manager").setValue(strata.SETTINGS_KEY, str(exe))
+            self.strata_checked(str(exe), version, report)
+            self.refresh_models()
+            if imported and strata.compatible(report):
+                self.import_gguf(imported, "Strata")
+
+        self.strata_update.hide()
+        self.strata_status.setText("Installing…")
+        prepare = functools.partial(updates.install_strata, folder, asset=self.strata_asset)
+        self.fetch_release(self.strata_run, "Strata", prepare, finished)
+
+    def strata_updated(self, code, _config):
+        run = self.strata_run
+        run.hide()
+        if not run.stopping and (code or run.result):
+            QMessageBox.warning(self, "Strata", (run.result or {}).get("message") or run.detail.text())
+        self.refresh_strata()
+        self.refresh_models()
 
     def choose_strata(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose Strata Terminal", strata.executable() or str(Path.home()),
@@ -2834,7 +2948,12 @@ class Manager(QWidget):
         return True
 
     def ensure_executable(self, backend):
-        return backend.executable() or (self.choose_llama() if backend is llamacpp else self.choose_strata())
+        if backend.executable():
+            return True
+        if backend is strata:
+            self.pages.setCurrentIndex(3)
+            return False
+        return self.choose_llama()
 
     def choose_llama(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose llama-server", llamacpp.executable() or str(Path.home()),
@@ -2914,9 +3033,8 @@ class Manager(QWidget):
         self.notice.show()
 
     def check_runtime_page(self, index):
-        if index == 3:
-            self.refresh_strata()
         if index == 3 and (self.runtime_checked is None or time.monotonic() - self.runtime_checked > 3600):
+            self.refresh_strata()
             if not self.llama_run.running():
                 self.check_llama()
             if not self.proc:
@@ -3053,7 +3171,7 @@ class Manager(QWidget):
                            finished)
 
     def fetch_release(self, run, label, prepare, finished):
-        run.fetching, run.stopping = True, False
+        run.fetching, run.stopping, run.last = True, False, None
         run.stop_btn.show()
         run.set_step(f"Downloading {label}")
         run.detail.clear()
@@ -3064,7 +3182,7 @@ class Manager(QWidget):
         def progress(done, total):
             run.progress.emit({"event": "progress", "label": label, "done_bytes": done, "total_bytes": total})
             if done == total:
-                run.progress.emit({"event": "ok", "message": "Verifying the update…"})
+                run.progress.emit({"event": "ok", "message": "Verifying the download…"})
 
         def done(result):
             run.fetching = False
@@ -3267,8 +3385,9 @@ class Manager(QWidget):
             return
         choices = self.import_runtimes(gguf_meta(path).get("general.architecture"))
         if choices == ["llama.cpp"] and not llamacpp.executable() and strata.executable():
-            QMessageBox.information(self, "Import GGUF", "Strata does not support this model type. "
-                                    "Set up llama.cpp under Runtimes to import it.")
+            reason = ("Strata does not support this model type." if strata.compatible(self.strata_report)
+                      else "Strata has no matching engine for this computer.")
+            QMessageBox.information(self, "Import GGUF", f"{reason} Set up llama.cpp under Runtimes to import it.")
             self.pages.setCurrentIndex(3)
             return
         self.choose_import(path, choices)
@@ -3287,6 +3406,17 @@ class Manager(QWidget):
         backend = RUNTIMES[runtime]
         if backend is polystrata:
             return self.setup(["--custom-gguf", path, "--yes", "--no-start"], "Add model to PolyStrata")
+        if backend is strata and not strata.compatible(self.strata_report):
+            self.pages.setCurrentIndex(3)
+            return
+        if backend is strata and not strata.executable():
+            self.pages.setCurrentIndex(3)
+            if not strata.target() or self.busy() or self.downloading() or self.srv.get("source"):
+                return
+            answer = QMessageBox.question(self, "Install Strata", "Install Strata and continue adding this model?")
+            if answer == QMessageBox.StandardButton.Yes:
+                self.install_strata(path)
+            return
         if self.ensure_executable(backend):
             if backend is strata:
                 if self.launching:
@@ -3346,7 +3476,7 @@ class Manager(QWidget):
             QMessageBox.information(self, "PolyStudio", "Wait for the update or setup to finish before closing.")
             e.ignore()
             return
-        active = [run for run in (self.pictures_run, self.llama_run, self.studio_run,
+        active = [run for run in (self.pictures_run, self.llama_run, self.strata_run, self.studio_run,
                                   *self.discover.runs.values()) if run.running()]
         if active:
             n = len(active)
