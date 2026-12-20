@@ -145,6 +145,7 @@ QPushButton#studioVersion:hover, QPushButton#studioVersion:focus { background: #
 QPushButton#family { text-align: left; padding: 0 5px; background: transparent; border: none;
     color: #a4a7a9; font-size: 8pt; font-weight: 700; }
 QPushButton#family:hover { background: #27292a; color: white; }
+QPushButton#family:focus { outline: 1px dotted #a4a7a9; outline-offset: -1px; }
 QPushButton#small { padding: 4px 9px; font-size: 9pt; }
 QPushButton#userec { background: transparent; border: none; color: GREEN; padding: 2px 0; font-size: 8.5pt; }
 QPushButton#userec:hover { background: #294239; }
@@ -156,7 +157,7 @@ QToolButton#info, QToolButton#reset { padding: 3px; border-radius: 3px; }
 QToolButton#info:hover, QToolButton#reset:hover, QToolButton#info:focus, QToolButton#reset:focus { background: #464849; }
 QToolButton#section { color: #f3f1ec; font-weight: 650; font-size: 10.5pt; padding: 6px 0; }
 QPushButton:focus { border-color: ACCENT; }
-QToolButton:focus, QPushButton#flat:focus, QPushButton#nav:focus, QPushButton#family:focus { color: #ffab80; }
+QToolButton:focus, QPushButton#flat:focus, QPushButton#nav:focus { color: #ffab80; }
 QPushButton#filter { font-size: 9pt; margin: 4px; padding: 3px 9px;
     background: #2b2d2e; border-color: #3b3e40; color: #c6c8c9; }
 QPushButton#filter:hover { background: #383b3d; border-color: #55595b; color: white; }
@@ -289,6 +290,7 @@ class FamilyButton(QPushButton):
     def mousePressEvent(self, event):
         self.origin = event.pos()
         super().mousePressEvent(event)
+        event.accept()  # The list would focus the heading on right and middle clicks.
 
     def mouseMoveEvent(self, event):
         if not event.buttons():

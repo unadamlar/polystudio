@@ -1000,11 +1000,20 @@ class StudioTest(unittest.TestCase):
         self.assertNotEqual(plain, lit)
         self.assertEqual(hover(family), (lit, plain))
         self.assertEqual(hover(model), (plain, lit))
+        for click in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            hover(family)
+            QTest.mouseClick(models.windowHandle(), click, pos=view.mapTo(models, family))
+            self.assertEqual(hover(model), (plain, lit))
+            self.assertFalse(button.hasFocus())
+            self.assertTrue(button.isChecked())
         QTest.mouseClick(button, Qt.MouseButton.LeftButton, pos=button.rect().center())
         self.assertFalse(button.hasFocus())
         self.assertFalse(button.isChecked())          # the click still collapses the family
-        button.setFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(models, Qt.Key.Key_Tab)
+        self.assertTrue(button.hasFocus())
         self.assertEqual(hover(model)[0], plain)
+        QTest.keyClick(button, Qt.Key.Key_Space)
+        self.assertTrue(button.isChecked())
         models.hide()
 
 
