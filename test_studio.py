@@ -67,7 +67,7 @@ class StudioTest(unittest.TestCase):
                   mock.patch.object(QMessageBox, "question", lambda *a, **k: self.answers.pop(0) if self.answers else Yes),
                   mock.patch.object(QMessageBox, "warning", lambda *a, **k: None),
                   mock.patch.object(I, "free_gb", lambda path: 1000),          # the 90 GB test sizes fit on any disk
-                  mock.patch.object(M, "studio_changes", lambda: "")):        # no git fetch from GitHub
+                  mock.patch.object(M, "studio_changes", lambda: ("Up to date", ""))):  # no git fetch from GitHub
             p.start()
             self.addCleanup(p.stop)
         with mock.patch.object(M.Manager, "check_updates"):
@@ -535,11 +535,11 @@ class StudioTest(unittest.TestCase):
                 self.assertFalse(w.app_check_btn.isEnabled())
                 self.assertTrue(w.check_btn.isEnabled())
                 check.call_args.args[1]("v1.0.0")
-                check.call_args.args[1]("First change\nSecond change")
+                check.call_args.args[1](("Update available", "First change\nSecond change"))
             self.assertTrue(w.update_btn.isEnabled())
             self.assertFalse(w.update_btn.isHidden())
             self.assertEqual(w.changes.toPlainText(), "First change\nSecond change")
-            w.show_updates("")
+            w.show_updates(("Up to date", ""))
             self.assertTrue(w.update_btn.isHidden())
             self.assertTrue(w.changes.isHidden())
             self.assertNotIn("Update available", w.studio_btn.text())
@@ -595,17 +595,35 @@ class StudioTest(unittest.TestCase):
                 github.return_value = {**release, "assets": [{**asset, "digest": digest}]}
                 self.assertIsNone(M.updates.studio_release("v1.0.0")[1])
 
-    def test_release_checkout_pulls_only_the_published_tag(self):
+    def test_tagged_checkout_offers_only_fast_forward_releases(self):
         w = self.w
-        w.app_version = "v1.0.0"
-        release = {"tag_name": "v1.1.0", "body": None}
-        with mock.patch.object(M.updates, "github", return_value=release), mock.patch.object(w, "run") as run:
-            w.show_updates(M.updates.studio_release(w.app_version, M.STUDIO))
+        git = M.updates.git
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(M.updates, "STUDIO_GIT", folder), \
+                mock.patch.object(M.updates, "github", return_value={"tag_name": "v1.1.0"}), \
+                mock.patch.object(w, "run") as run:
+            checkout = Path(folder)
+            git(checkout, "init", "-q")
+            for tag in ("v1.0.0", "v1.1.0"):
+                git(checkout, "-c", "user.name=Studio", "-c", "user.email=test@example.org",
+                    "commit", "--no-gpg-sign", "--allow-empty", "-m", tag)
+                git(checkout, "tag", tag)
+            git(checkout, "checkout", "v1.0.0")
+            w.app_version = M.updates.version(checkout)
+            w.show_updates(M.updates.studio_release(w.app_version, checkout))
             self.assertIn("No release notes published.", w.changes.toPlainText())
             w.update_btn.click()
             args = run.call_args.args[1]
             self.assertIn("--ff-only", args)
             self.assertEqual(args[-1], "refs/tags/v1.1.0:refs/tags/v1.1.0")
+
+            git(checkout, "-c", "user.name=Studio", "-c", "user.email=test@example.org",
+                "commit", "--no-gpg-sign", "--allow-empty", "-m", "Local work")
+            w.app_version = M.updates.version(checkout)
+            w.show_updates(M.updates.studio_release(w.app_version, checkout))
+            self.assertIn("diverged from v1.1.0", w.app_status.text())
+            self.assertTrue(w.update_btn.isHidden())
+            self.assertIsNone(w.release)
+            self.assertEqual(M.updates.version(checkout), w.app_version)
 
     def test_checkout_predating_the_first_tag_can_update_without_moving_on_check(self):
         git = M.updates.git
@@ -961,7 +979,7 @@ class StudioTest(unittest.TestCase):
         w.srv["runtime"] = "llama.cpp"
         w.channel.setCurrentIndex(1)
         w.app_version = "v1.0.0"
-        w.show_updates("One change")
+        w.show_updates(("Update available", "One change"))
         with mock.patch.object(w.background, "run") as worker:
             w.check_poly()
             worker.call_args.args[1]("v0.2.20")

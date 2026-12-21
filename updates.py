@@ -65,6 +65,15 @@ def verified_asset(asset):
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest") or ""))
 
 
+def checkout_status(checkout, ref, label):
+    """Return a reason to skip the update unless HEAD can fast-forward."""
+    ahead, behind = map(int, git(checkout, "rev-list", "--left-right", "--count", f"HEAD...{ref}").split())
+    if not behind:
+        return "Up to date"
+    if ahead:
+        return f"Local commits have diverged from {label}. Merge or rebase manually."
+
+
 def studio_release(installed, checkout=None):
     try:
         release = github(STUDIO_REPO, "/latest")
@@ -77,21 +86,17 @@ def studio_release(installed, checkout=None):
     current = re.match(r"v?(\d+)\.(\d+)\.(\d+)(?:-|$)", installed)
     if not latest or release.get("draft") or release.get("prerelease"):
         return f"Latest release {tag}", None
-    if not current:
-        if not checkout or not re.fullmatch(r"[a-f0-9]+", installed):
-            return f"Latest release {tag}", None
-        # Older clones may predate the first release or have no local tags.
-        ref = f"refs/tags/{tag}"
-        git(checkout, "fetch", "--no-tags", "--no-prune", STUDIO_GIT, f"{ref}:{ref}")
-        base = git(checkout, "merge-base", "HEAD", ref)
-        if base == git(checkout, "rev-parse", f"{ref}^{{commit}}"):
+    if current:
+        if tuple(map(int, latest.groups())) <= tuple(map(int, current.groups())):
             return "Up to date", None
-        if base != git(checkout, "rev-parse", "HEAD"):
-            return f"Cannot fast-forward this checkout to {tag}", None
-    elif tuple(map(int, latest.groups())) <= tuple(map(int, current.groups())):
-        return "Up to date", None
+    elif not checkout or not re.fullmatch(r"[a-f0-9]+", installed):
+        return f"Latest release {tag}", None
     notes = (release.get("body") or "").strip()
     if checkout:
+        ref = f"refs/tags/{tag}"
+        git(checkout, "fetch", "--no-tags", "--no-prune", STUDIO_GIT, f"{ref}:{ref}")
+        if status := checkout_status(checkout, ref, tag):
+            return status, None
         return f"Update available · {tag}", (tag, None, notes)
     machine = platform.machine().lower()
     mac = "Apple-Silicon" if machine in ("arm64", "aarch64") else "Intel"

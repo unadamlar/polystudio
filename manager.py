@@ -605,7 +605,9 @@ def port_in_use(port):
 
 def studio_changes():
     updates.git(STUDIO, "fetch", "-q")
-    return updates.git(STUDIO, "log", "--format=%s", "HEAD..@{u}")
+    if status := updates.checkout_status(STUDIO, "@{u}", "upstream"):
+        return status, ""
+    return "Update available", updates.git(STUDIO, "log", "--format=%s", "HEAD..@{u}")
 
 
 def update_status(label, version, status):
@@ -3327,8 +3329,7 @@ class Manager(QWidget):
         if isinstance(result, Exception):
             status = "Couldn’t check for updates"
         elif self.channel.currentIndex():
-            changes = result
-            status = "Update available" if changes else "Up to date"
+            status, changes = result
         else:
             status, self.release = result
         update_status(self.app_status, self.app_version, status)
