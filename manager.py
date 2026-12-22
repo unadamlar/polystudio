@@ -33,12 +33,15 @@ import llamacpp  # noqa: E402
 import polystrata  # noqa: E402
 import strata  # noqa: E402
 from polystrata import effective_args, parse_args, poly  # noqa: E402
+import tuning  # noqa: E402
 import updates  # noqa: E402
+import usage  # noqa: E402
 from model_files import QUANT_IN_NAME, SHARD, by_flag, model_key, model_path, shards  # noqa: E402
 from benchmark import Benchmarks  # noqa: E402
 from chat import Chat  # noqa: E402
+from connections import Connections  # noqa: E402
 from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING  # noqa: E402
-from installer import (NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, Readme, SetupRun, Welcome,  # noqa: E402
+from installer import (DFLASH, NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, Readme, SetupRun, Welcome,  # noqa: E402
                        data_dir, graphics_cards, interrupt, is_install, managed_root, start_setup)
 from look import ACCENT, AMBER, GREEN, GREY, RED, InstalledModels, ModelList, RuntimeChanges, RuntimeRow, icon, style  # noqa: E402
 
@@ -511,6 +514,30 @@ def vision_section(c, encoder, t):
 NEW_SERVER_KEYS = {"cfg:script_filter", "cfg:thinking_max_codeblocks", "cfg:max_active_decode",
                    "cfg:answer_room", "cfg:trace_events",
                    "cfg:decode_quantum", "cfg:degenerate_loop_guard", "cfg:reasoning_loop_recovery", "cfg:preserve_thinking"}
+def dflash_package(c, arch):
+    model = model_path(c)
+    if not model:
+        return
+    desc = f"{gguf_meta(model).get('general.name', '')} {Path(model).name}"
+    name = re.sub("[^a-z0-9]", "", desc.lower())
+    if is_llama(c):
+        if arch == "muse-glimmer" and "museglimmer1530b" in name:
+            return "glimmer-1.5-30b"
+    elif poly(c):
+        if arch in QWEN4 and "qwen435ba3b" in name:
+            return "qwen4-dflash2"
+        if arch in INKLING and "inkling2mini" in name:
+            return "inkling-2-mini"
+
+
+def dflash_method(model, path):
+    draft = gguf_meta(path)
+    if draft.get("general.architecture") != "dflash":
+        raise ValueError("Choose a DFlash GGUF, not the main model.")
+    width = gguf_value(model, ".embedding_length")
+    if width and draft.get("dflash.embedding_length") != width:
+        raise ValueError("The drafter's embedding size does not match this model.")
+    return "draft-dflash2" if draft.get("dflash.selector_rank") else "draft-dflash"
 
 
 # ---- the server: a systemd user service, so it outlives this window and an OOM kill hits only it; without systemd a
@@ -1006,9 +1033,12 @@ class Manager(QWidget):
         self.start_btn.setIcon(icon("start", "#17191a"))
         self.stop_btn.setIcon(icon("stop"))
         self.chat_btn.setIcon(icon("chat"))
+        self.connect_btn = QPushButton(icon("connect"), "Connect to apps")
+        self.connect_btn.clicked.connect(self.connect_apps)
         self.start_btn.clicked.connect(self.start)
         self.stop_btn.clicked.connect(self.stop)
         self.chat = self.chat_view = None
+        self.chat_url = None
         self.chat_btn.clicked.connect(lambda: self.open_chat(browser=self.pages.currentWidget() is self.chat_view))
         self.flushing = False
         self.flush_btn = QPushButton("Save chat cache to disk")
@@ -1021,7 +1051,13 @@ class Manager(QWidget):
         self.cancel_launch = QPushButton("Cancel")
         self.cancel_launch.clicked.connect(self.cancel_strata)
         run.addWidget(self.cancel_launch)
+        self.back_btn = QPushButton("Back")
+        self.back_btn.setToolTip("Back to My models")
+        self.back_btn.clicked.connect(lambda: self.pages.setCurrentIndex(0))
+        self.back_btn.hide()
+        run.addWidget(self.back_btn)
         run.addWidget(self.chat_btn)
+        run.addWidget(self.connect_btn)
         self.remove_btn = QToolButton(icon=icon("remove"), toolTip="Remove selected model from list", objectName="info")
         self.remove_btn.clicked.connect(self.remove_model)
         self.remove_btn.setAccessibleName(self.remove_btn.toolTip())
@@ -1170,6 +1206,10 @@ class Manager(QWidget):
         for w in (self.pictures, self.pictures_note, self.pictures_run):
             pic_lay.addWidget(w)
         info_lay.addWidget(self.pictures_box)
+        self.draft_run = SetupRun(self.setup_log, "DFlash")
+        self.draft_run.hide()
+        self.draft_run.finished.connect(self.draft_done)
+        info_lay.addWidget(self.draft_run)
         info_lay.addLayout(model_head)
         info_lay.addLayout(self.meta_grid)
         info_lay.addSpacing(4)
@@ -1191,6 +1231,14 @@ class Manager(QWidget):
         settings_head = QHBoxLayout()
         self.settings_title = QLabel(objectName="title")
         settings_head.addWidget(self.settings_title, 1)
+        self.tune_btn = QPushButton("Tune", objectName="small")
+        self.tune_btn.clicked.connect(self.tune)
+        settings_head.addWidget(self.tune_btn)
+        self.draft_btn = QPushButton("DFlash", objectName="small")
+        self.draft_menu = QMenu(self.draft_btn)
+        self.draft_menu.aboutToShow.connect(self.draft_options)
+        self.draft_btn.setMenu(self.draft_menu)
+        settings_head.addWidget(self.draft_btn)
         settings_head.addWidget(self.search, 1)
         self.advanced = FilterButton("Advanced")
         self.only_changed = FilterButton("Changed")
@@ -1294,6 +1342,14 @@ class Manager(QWidget):
         self.benchmarks.host = self
         self.pages.addWidget(pane("center", self.benchmarks)[0])
         self.pages.addWidget(self.runtime_page())
+        try:
+            from PyQt6.QtWebEngineWidgets import QWebEngineView
+        except ImportError:
+            pass
+        else:
+            self.chat_view = QWebEngineView()          # built now, hidden, so Open chat never constructs it mid-click
+            self.chat_view.setAcceptDrops(False)
+            self.pages.addWidget(self.chat_view)
         self.setup_studio_dialog()
         self.pages.currentChanged.connect(self.page_changed)
         self.pages.currentChanged.connect(self.check_runtime_page)
@@ -1491,7 +1547,7 @@ class Manager(QWidget):
 
     def busy(self):
         """Work that holds Studio: an update or import, a compile, a benchmark or saving the chat cache."""
-        return (self.launching is not None or self.flushing or self.proc is not None or self.pictures_run.running()
+        return (self.launching is not None or self.flushing or self.proc is not None or self.pictures_run.running() or self.draft_run.running()
                 or self.llama_run.running() or self.strata_run.running() or self.studio_run.running() or self.benchmarks.active())
 
     def downloading(self):
@@ -1730,6 +1786,7 @@ class Manager(QWidget):
     def page_changed(self, i):
         self.update_buttons()
         self.stop_btn.setText("Stop model" if self.pages.currentWidget() is self.chat_view else "Stop")
+        self.back_btn.setVisible(self.pages.currentWidget() is self.chat_view)
         if i < len(self.nav):
             self.nav[i].setChecked(True)
             self.chat_btn.setText("Open chat")
@@ -1739,6 +1796,26 @@ class Manager(QWidget):
                 button.setChecked(False)
                 button.setAutoExclusive(True)
             self.chat_btn.setText("Open in browser")
+
+    def connect_apps(self):
+        if not (self.srv.get("health") or {}).get("model"):
+            if self.srv.get("source") or self.launching:
+                QMessageBox.information(self, "Connect to apps", "Wait for the server to be ready.")
+            elif self.start_btn.isEnabled():
+                p, c = self.selected()
+                prompt = QMessageBox(self, windowTitle="Connect to apps", textFormat=Qt.TextFormat.PlainText,
+                                     text=f"Start {label_of(p, c)} to get its connection settings.")
+                start = prompt.addButton("Start model", QMessageBox.ButtonRole.AcceptRole)
+                prompt.addButton(QMessageBox.StandardButton.Cancel)
+                prompt.exec()
+                if prompt.clickedButton() is start and not self.srv.get("source") and self.start_btn.isEnabled():
+                    self.start(path=p)
+            else:
+                QMessageBox.information(self, "Connect to apps", "Select a model you can start in My models first.")
+            return
+        dialog = Connections(self)
+        dialog.exec()
+        dialog.setParent(None)
 
     def open_chat(self, *, browser=False):
         if not self.srv.get("health"):
@@ -1759,21 +1836,19 @@ class Manager(QWidget):
                 self.chat_view = QWebEngineView()
                 self.chat_view.setAcceptDrops(False)
                 self.pages.addWidget(self.chat_view)
-                self.chat_view.load(url)
         if browser:
             if not QDesktopServices.openUrl(url):
                 QMessageBox.warning(self, "PolyStudio", "Couldn’t open the default browser.")
         else:
+            if self.chat_url != url:      # reuse the view; only reload when the server address changed
+                self.chat_view.load(url)
+                self.chat_url = url
             self.pages.setCurrentWidget(self.chat_view)
             self.chat_view.setFocus()
 
     def close_chat(self):
-        if self.chat_view:
-            if self.pages.currentWidget() is self.chat_view:
-                self.pages.setCurrentIndex(0)
-            self.pages.removeWidget(self.chat_view)
-            self.chat_view.deleteLater()
-            self.chat_view = None
+        if self.chat_view and self.pages.currentWidget() is self.chat_view:
+            self.pages.setCurrentIndex(0)
         if self.chat:
             self.chat.close()
             self.chat = None
@@ -1934,6 +2009,127 @@ class Manager(QWidget):
         self.show_restart()
         self.refilter()
 
+    def tune(self):
+        self.poll()
+        if self.busy() or self.downloading():
+            return
+        values = {k: row.get() for k, row in self.rows.items()}
+        available = {k for k, row in self.rows.items() if row.fits}
+        cores = min(psutil.cpu_count(logical=False) or 4, os.cpu_count() or 4)
+        plans = []
+        for title, edits in tuning.candidates(values, available, cores, self.arch):
+            cfg = self.edited_config(edits)
+            if not cfg:
+                return
+            plans.append((title, edits, cfg))
+        warning = "Studio will stop and restart the running model using saved settings." if self.srv.get("source") else ""
+        dialog = tuning.TuneDialog(self, ROOT, plans, warning)
+        if dialog.exec():
+            for key, value in plans[dialog.best][1].items():
+                self.rows[key].set(value)
+            self.summary.setText("Fastest settings selected. Save to keep them.")
+        dialog.deleteLater()
+
+    def prepare_tuning(self):
+        self.poll()
+        srv = self.srv
+        if srv.get("source") == "outside":
+            QMessageBox.information(self, "Tune", "Stop the external model server before tuning.")
+            return False
+        if srv.get("source") and (srv.get("answering") or not srv.get("health") or not srv.get("loaded")):
+            QMessageBox.information(self, "Tune", "Wait for the running model to finish loading or answering.")
+            return False
+        self.resume_model = srv.get("loaded")
+        if self.resume_model:
+            self.stop_service()
+            if service()[0] in ("active", "activating", "deactivating"):
+                QMessageBox.warning(self, "Tune", "The model server did not stop.")
+                return False
+        self.timer.stop()
+        return True
+
+    def restore_tuning(self):
+        self.timer.start()
+        self.poll()
+        if self.resume_model and not self.srv.get("source"):
+            self.start(path=self.resume_model, saved=True)
+
+    def draft_options(self):
+        menu = self.draft_menu
+        menu.clear()
+        p, c = self.selected()
+        package = dflash_package(c, self.arch)
+        if package:
+            repo, rev, files = DFLASH[package]
+            folder = data_dir(ROOT) / "drafters" / package
+            action = menu.addAction(f"Prepare matching DFlash 2… ({sum(f[1] for f in files) / 1e9:.2f} GB)")
+
+            def prepare():
+                self.draft_target = p, folder / files[0][0]
+                self.draft_run.fetch(repo, files, folder, ROOT, None, rev, verify_existing=True)
+                self.update_buttons()
+                self.on_change()
+
+            action.setToolTip(f"{repo} · {files[0][0]}")
+            action.triggered.connect(prepare)
+        else:
+            menu.addAction("No automatic match for this model").setEnabled(False)
+        menu.addAction("Choose local drafter…", self.choose_draft)
+        menu.addAction("Clear external drafter", lambda: self.set_draft(None))
+
+    def choose_draft(self):
+        kind = "DFlash (*.gguf)" if is_llama(self.selected()[1]) else "DFlash 2 (*.safetensors)"
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a matching DFlash model", self.file_dialog_dir(), kind)
+        if path:
+            self.set_draft(Path(path))
+
+    def draft_done(self, code, _config):
+        self.update_buttons()
+        self.on_change()
+        if code:
+            return
+        p, path = self.draft_target
+        self.draft_run.hide()
+        if self.cur == p:
+            self.set_draft(path)
+        else:
+            QMessageBox.information(self, "DFlash", f"Downloaded {path}. Return to the original model and choose "
+                                    "Prepare again to use the verified file.")
+
+    def set_draft(self, path):
+        c = self.selected()[1]
+        llama = is_llama(c)
+        key = "--spec-draft-model" if llama else "--draft-model"
+        if path:
+            try:
+                if not path.is_file():
+                    raise ValueError("The draft file is missing.")
+                if llama:
+                    method = dflash_method(model_path(c), path)
+                    if method not in run_engine_help(c):
+                        raise ValueError(f"This llama-server does not advertise {method}. Check Runtimes for an update.")
+                    self.rows["--spec-type"].set(method)
+                else:
+                    if path.suffix != ".safetensors" or not path.stat().st_size:
+                        raise ValueError("Choose a DFlash 2 safetensors file for PolyStrata.")
+                    if self.arch in QWEN4 and not path.with_name("config.json").is_file():
+                        raise ValueError("Qwen4 needs the drafter’s config.json beside its weights.")
+                    self.rows["--no-draft"].set(None)
+                    if self.rows["--window"].get() == "1":
+                        self.rows["--window"].set(None)
+            except (OSError, ValueError) as e:
+                QMessageBox.warning(self, "DFlash", str(e))
+                return
+        elif llama:
+            self.rows["--spec-type"].set(None)
+            self.rows["--spec-draft-n-max"].set(None)
+            self.rows["--spec-draft-ngl"].set(None)
+        self.rows[key].set(str(path) if path else None)
+        self.search.clear()
+        self.only_off_rec.setChecked(False)
+        self.scroll.ensureWidgetVisible(self.rows[key])
+        self.summary.setText("Drafter ready. Tune to compare or Save to keep it." if path else "External drafter cleared.")
+
     def save(self):
         p, c = self.selected()
         if not c:
@@ -1945,9 +2141,10 @@ class Manager(QWidget):
         config = self.edited_config()
         return bool(config) and self.save_config(p, config)
 
-    def edited_config(self):
+    def edited_config(self, edits=None):
         c = self.selected()[1]
         values = {k: r.get() for k, r in self.rows.items()}
+        values.update(edits or {})
         backend = runtime(c)
         try:
             other = shlex.split(self.other.toPlainText())
@@ -2183,11 +2380,11 @@ class Manager(QWidget):
             return 0, issues[0]
         return context_limit(c), ""
 
-    def start(self, *, path=None):
+    def start(self, *, path=None, saved=False):
         p, c = self.by_name(path.name) if path else self.selected()
         if not c or problems(c) or self.launching:
             return
-        if p == self.selected()[0] and self.dirty():
+        if not saved and p == self.selected()[0] and self.dirty():
             b = QMessageBox.question(self, "PolyStudio", "Save your changes before starting?",
                                      QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
                                      | QMessageBox.StandardButton.Cancel)
@@ -2211,6 +2408,8 @@ class Manager(QWidget):
         workdir = p.parent if llama else TERM
         if llama:
             server = llamacpp.command(c)
+            if "--metrics" not in server:
+                server.append("--metrics")
             if SYSTEMD:
                 server.extend(["--log-file", str(p.with_suffix(".log"))])
             description = f"PolyStudio llama.cpp {p.name}"
@@ -2237,6 +2436,7 @@ class Manager(QWidget):
         self.tabs.setCurrentWidget(self.server_log)
         self.log_toggle.setChecked(True)
         self.poll()
+        usage.start(self.srv)
         return True
 
     def port_busy(self, c):
@@ -2304,6 +2504,8 @@ class Manager(QWidget):
         else:
             self.server_log.setPlainText("Strata launch cancelled.")
         self.poll()
+        if p and result and not cancelled and not isinstance(result, Exception):
+            usage.start(self.srv)
         if self.close_after_cancel:
             self.close_after_cancel = False
             self.close()
@@ -2320,6 +2522,7 @@ class Manager(QWidget):
 
     def stop_service(self):
         self.close_chat()
+        usage.checkpoint(self.srv)
         rec = started()
         if rec.get("instance"):
             if alive(rec):
@@ -2413,7 +2616,9 @@ class Manager(QWidget):
         source, pid = ("app" if state in ("active", "activating") else None), None
         if not source and state != "failed" and (o := outside_server()):
             (pid, name), source = o, "outside"
-        started_at = since(app_pid if source == "app" else pid)
+        if source == "app":
+            pid = app_pid
+        started_at = since(pid)
         started_p, started_c = self.by_name(name)
         port = started_c.get("port", 8080) if started_c else None
         key = started_c.get("api_key") if started_c else None
@@ -2459,6 +2664,10 @@ class Manager(QWidget):
                     "runtime": runtime(started_c).NAME}
         if self.chat and not self.chat.matches(self.srv):
             self.close_chat()
+        dialog = self.findChild(Connections)
+        if dialog and (not source or started_at != dialog.server["since"] or port != dialog.port
+                       or (health and health.get("model") != dialog.model)):
+            dialog.reject()
 
         chip = ("FAILED", "failed") if state == "failed" else ("STOPPED", "") if not source else \
             ("LOADING", "loading") if not health else ("RUNNING", "ready")
@@ -2578,6 +2787,10 @@ class Manager(QWidget):
         self.flush_btn.setText("Saving chat cache…" if self.flushing else "Save chat cache to disk")
         self.discover.reuse.setEnabled(not busy)
         self.add_runtime.setEnabled(not installing)
+        self.tune_btn.setVisible(bool(c and (is_llama(c) or poly(c))))
+        self.tune_btn.setEnabled(bool(c) and not issues and not installing)
+        self.draft_btn.setVisible(bool(c and (is_llama(c) or (poly(c) and self.rows["--draft-model"].fits))))
+        self.draft_btn.setEnabled(not installing)
         self.update_btn.setEnabled(not installing and not self.checking)
         show_update = self.has_studio_update and not self.studio_run.running() and not self.checking
         self.changes.setVisible(show_update)
@@ -3527,7 +3740,7 @@ class Manager(QWidget):
             QMessageBox.information(self, "PolyStudio", "Wait for the update or setup to finish before closing.")
             e.ignore()
             return
-        active = [run for run in (self.pictures_run, self.llama_run, self.strata_run, self.studio_run,
+        active = [run for run in (self.pictures_run, self.draft_run, self.llama_run, self.strata_run, self.studio_run,
                                   *self.discover.runs.values()) if run.running()]
         if active:
             n = len(active)
