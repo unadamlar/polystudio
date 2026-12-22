@@ -617,7 +617,7 @@ llama_section(
             "Enter auto to let llama.cpp choose, all to request every layer on the GPU, or a whole number. "
             "Use 0 for CPU only. With all, the model may fail to load if GPU memory runs out."),
     Setting("--fit-target", "Free GPU memory (MiB)", "text", "1024",
-            "Target free memory when fitting layers automatically. Studio adds space for a GPU DFlash drafter. "
+            "Target free memory when fitting layers automatically. Studio adds space for a DFlash drafter. "
             "A comma-separated list sets exact per-GPU targets including the drafter."),
     Setting("--threads", "CPU threads", "int", "CPU default",
             "CPU threads used for generation. Leave blank to let llama.cpp choose."),

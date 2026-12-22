@@ -148,9 +148,30 @@ class UsageTest(unittest.TestCase):
         self.addCleanup(db.close)
         self.assertEqual(db.execute("SELECT SUM(input) FROM usage").fetchone(), (260,))
 
-    @mock.patch.object(M.usage, "nvidia", return_value=None)
+    def test_energy_covers_only_the_boards_the_server_uses(self):
+        lib, cards = mock.Mock(spec=["nvmlDeviceGetComputeRunningProcesses_v3", "nvmlDeviceGetTotalEnergyConsumption"]), [0, 1, 2]
+        pids = {0: 1, 1: os.getpid(), 2: os.getpid()}
+
+        def running(device, count, infos):
+            infos[0].pid, count._obj.value = pids[device], 1
+            return 0
+
+        def joules(device, value):
+            value._obj.value = 1000 * (device + 1)
+            return 0
+
+        lib.nvmlDeviceGetComputeRunningProcesses_v3 = running
+        lib.nvmlDeviceGetTotalEnergyConsumption = joules
+        with mock.patch.object(M.usage, "nvidia", return_value=(lib, cards)):
+            self.assertEqual(M.usage.boards(os.getpid()), [1, 2])
+            self.assertEqual(M.usage.energy([1, 2]), 5)
+            pids.update({1: 1, 2: 1})
+            self.assertEqual(M.usage.boards(os.getpid()), [0])
+        with mock.patch.object(M.usage, "nvidia", return_value=None):
+            self.assertIsNone(M.usage.energy(M.usage.boards(1)))
+
     @mock.patch("http.client.HTTPConnection")
-    def test_cache_is_included_in_strata_prompt_and_separate_in_llama(self, conn, _gpu):
+    def test_cache_is_included_in_strata_prompt_and_separate_in_llama(self, conn):
         response = conn.return_value.getresponse.return_value
         response.status = 200
         response.read.return_value = json.dumps({
@@ -268,7 +289,8 @@ class StudioTest(unittest.TestCase):
             gpu = llamacpp.command(seen[0][2])
             self.assertGreater(int(gpu[gpu.index("--fit-target") + 1]), 1024)
             cpu = next(c for _, e, c in seen if e.get("--spec-draft-ngl") == "0")
-            self.assertNotIn("--fit-target", llamacpp.command(cpu))
+            cpu = llamacpp.command(cpu)
+            self.assertEqual(cpu[cpu.index("--fit-target") + 1], "1280")
             self.assertNotIn("--fit-target", seen[0][2]["args"])
             self.assertNotIn(str(draft), self.w.edited_config()["args"])
             self.assertEqual(p.read_bytes(), original)

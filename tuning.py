@@ -149,7 +149,7 @@ class Trials:
                         output.seek(max(0, output.seek(0, 2) - 8192))
                         lines = output.read().decode(errors="replace").strip().splitlines()
                     if any("out of memory" in line.lower() for line in lines):
-                        raise ValueError("Out of memory. Try fewer GPU layers or put the drafter on the CPU.") from None
+                        raise ValueError("Out of memory. Leave more GPU memory free or use fewer GPU layers.") from None
                     raise ValueError("Server exited during startup. " + "\n".join(lines[-3:])) from None
                 finally:
                     if proc.poll() is None:

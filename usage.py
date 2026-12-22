@@ -33,25 +33,64 @@ def start(server):
             logging.warning("Could not start the PolyStudio usage reader")
 
 
+class Process(ctypes.Structure):
+    _fields_ = [("pid", ctypes.c_uint), ("memory", ctypes.c_ulonglong),
+                ("gpu_instance", ctypes.c_uint), ("compute_instance", ctypes.c_uint)]
+
+
 @functools.cache
-def nvidia(index=0):
+def nvidia():
+    """The NVML library and every board."""
     try:
         lib = ctypes.CDLL("nvml.dll" if os.name == "nt" else "libnvidia-ml.so.1")
-        device = ctypes.c_void_p()
-        if lib.nvmlInit_v2() == 0 and lib.nvmlDeviceGetHandleByIndex_v2(index, ctypes.byref(device)) == 0:
-            return lib, device
+        count = ctypes.c_uint()
+        if lib.nvmlInit_v2() or lib.nvmlDeviceGetCount_v2(ctypes.byref(count)):
+            return None
+        found = []
+        for i in range(count.value):
+            device = ctypes.c_void_p()
+            if lib.nvmlDeviceGetHandleByIndex_v2(i, ctypes.byref(device)) == 0:
+                found.append(device)
+        return lib, found
     except (OSError, AttributeError):
-        pass
+        return None
 
 
-def energy(index=0):
-    device = nvidia(index)
-    if device:
-        lib, handle = device
-        read = getattr(lib, "nvmlDeviceGetTotalEnergyConsumption", None)
-        value = ctypes.c_ulonglong()
-        if read and read(handle, ctypes.byref(value)) == 0:
-            return value.value / 1000
+def boards(pid):
+    """The boards a server and its engine run on, or the first one when the driver can't tell."""
+    if not (nv := nvidia()):
+        return []
+    lib, devices = nv
+    if len(devices) < 2:
+        return devices
+    try:
+        server = psutil.Process(pid)
+        pids = {pid, *(p.pid for p in server.children(recursive=True))}
+    except psutil.Error:
+        pids = {pid}
+    query = getattr(lib, "nvmlDeviceGetComputeRunningProcesses_v3", None)
+    used = []
+    for device in devices if query else ():
+        count, infos = ctypes.c_uint(256), (Process * 256)()
+        if query(device, ctypes.byref(count), infos) == 0 and pids.intersection(p.pid for p in infos[:count.value]):
+            used.append(device)
+    return used or devices[:1]
+
+
+def total(devices, name, kind):
+    """A reading in thousandths of a unit, summed over the boards. None if any board lacks it."""
+    read = getattr(nvidia()[0], name, None) if devices else None
+    result = 0
+    for device in devices:
+        value = kind()
+        if not read or read(device, ctypes.byref(value)):
+            return None
+        result += value.value
+    return result / 1000 if devices else None
+
+
+def energy(devices):
+    return total(devices, "nvmlDeviceGetTotalEnergyConsumption", ctypes.c_ulonglong)
 
 
 def energy_used(samples, windows):
@@ -95,7 +134,7 @@ def intervals(requests, tokens, seconds, end):
     return [(end - seconds, end)] if seconds else []
 
 
-def metrics(port, config):
+def metrics(port, config, devices=()):
     llama = config.get("runtime") == "llama.cpp"
     key = config.get("api_key")
     if isinstance(key, list):
@@ -122,12 +161,7 @@ def metrics(port, config):
             m[name.removeprefix("llamacpp:")] = float(value)
     counters = (int(m["prompt_tokens_total"]), int(m.get("prompt_tokens_cached_total", 0)), int(m["tokens_predicted_total"]),
                 m["prompt_seconds_total"] + m["tokens_predicted_seconds_total"])
-    watts = None
-    if device := nvidia():
-        lib, handle = device
-        power = ctypes.c_uint()
-        if lib.nvmlDeviceGetPowerUsage(handle, ctypes.byref(power)) == 0:
-            watts = power.value / 1000
+    watts = total(devices, "nvmlDeviceGetPowerUsage", ctypes.c_uint)
     return counters, bool(m["requests_processing"]), watts, config["model_name"], []
 
 
@@ -187,7 +221,7 @@ def checkpoint(server):
         path = server["loaded"]
         cfg = json.loads(path.read_text())
         now = time.time()
-        if sample := metrics(server["port"], cfg):
+        if sample := metrics(server["port"], cfg, boards(server["pid"])):
             counters, _, watts, model, _ = sample
             record(f"{server['pid']}/{server['since']}", profile(path, cfg, model), counters, now, watts)
     except DATA_ERRORS + (OSError, http.client.HTTPException, psutil.Error):
@@ -199,8 +233,7 @@ def monitor(pid, since, port, path):
     if proc.create_time() != since:
         return
     cfg = json.loads(path.read_text())
-    gpu = str(cfg.get("gpu") or 0)
-    index = int(gpu) if gpu.isdecimal() else 0
+    devices, refresh = [], 0
     samples = deque(maxlen=72000)  # 30 minutes at 40 Hz
     interval = .2 if cfg.get("runtime") == "llama.cpp" else .5
     previous = (0, 0, 0, 0)
@@ -208,7 +241,13 @@ def monitor(pid, since, port, path):
     while proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
         try:
             now = time.time()
-            sample = metrics(port, cfg)
+            # The engine appears on its boards only once the model loads.
+            if now >= refresh:
+                refresh = now + 5
+                if (current := boards(pid)) != devices:
+                    devices = current
+                    samples.clear()
+            sample = metrics(port, cfg, devices)
             if sample and proc.is_running():
                 counters, busy, watts, model, requests = sample
                 if busy and watts is not None:
@@ -233,7 +272,7 @@ def monitor(pid, since, port, path):
         # Sample independently of the metrics cadence, including work shorter than a poll.
         until = time.monotonic() + interval
         while time.monotonic() < until:
-            value = energy(index)
+            value = energy(devices)
             if value is None:
                 time.sleep(interval)
                 break

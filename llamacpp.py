@@ -107,13 +107,15 @@ def updated(c, values, other):
 def command(c):
     args = list(c["args"])
     flags = dict(zip(args, args[1:]))
-    # llama.cpp b13523 fits the main model without counting DFlash's weights.
+    # llama.cpp b13523 fits the main model without counting DFlash. Its compute buffers use the GPU even with its
+    # weights on the CPU.
     if (flags.get("--spec-type") in ("draft-dflash", "draft-dflash2")
-            and flags.get("--gpu-layers", "auto") == "auto" and flags.get("--spec-draft-ngl") != "0"):
+            and flags.get("--gpu-layers", "auto") == "auto"):
         draft = profiles_dir() / flags.get("--spec-draft-model", "")
         margin = flags.get("--fit-target", "1024")
         if draft.is_file() and margin.isdecimal():
-            reserve = (draft.stat().st_size + (1 << 20) - 1) // (1 << 20) + 256
+            weights = 0 if flags.get("--spec-draft-ngl") == "0" else draft.stat().st_size
+            reserve = (weights + (1 << 20) - 1) // (1 << 20) + 256
             if "--fit-target" not in args:
                 args.extend(["--fit-target", margin])
             args[args.index("--fit-target") + 1] = str(int(margin) + reserve)
