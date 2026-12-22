@@ -36,7 +36,8 @@ jobs:
     needs: build
     strategy:
       matrix:
-        os: [windows-latest, macos-15]
+        # GitHub reports a failure when it has no Mac free, so only releases ask for one.
+        os: ${{ fromJSON(github.event_name == 'push' && '["windows-latest", "macos-15"]' || '["windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/download-artifact@v4
