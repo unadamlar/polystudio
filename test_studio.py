@@ -4,6 +4,7 @@ import io
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
 )
 
 app = QApplication.instance() or QApplication([])
+import connections as C  # noqa: E402
 import installer as I  # noqa: E402
 import llamacpp  # noqa: E402
 import manager as M  # noqa: E402
@@ -48,6 +50,120 @@ import manager as M  # noqa: E402
 assert M.UNIT == "polystrata-test" and M.ROOT == ROOT
 Yes, No, Save = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No, QMessageBox.StandardButton.Save
 real_run = subprocess.run
+
+
+class ConnectionsTest(unittest.TestCase):
+    def test_registration_preserves_existing_configs_and_undo_checks_for_edits(self):
+        examples = {
+            "OpenCode": '{\r\n // keep\r\n "model":"current", "providers":{/* keep */"other":{"url":"http://x"},},\r\n}',
+            "Hermes": "# keep\nmodel:\n  default: current\nproviders:\n  other: {name: Existing}  # note\n",
+        }
+        for app, text in examples.items():
+            with self.subTest(app=app), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "config"
+                path.write_bytes(text.encode())
+                name, entry = C.provider(app, 8181, "actual", True, True)
+                change = C.register(path, app, name, entry)
+                self.assertEqual(next(path.parent.glob("*.bak")).read_bytes(), text.encode())
+                saved = path.read_bytes()
+                for part in (b"keep", b"current", b"other", b"POLYSTUDIO_8181_API_KEY", b"127.0.0.1:8181/v1"):
+                    self.assertIn(part, saved)
+                self.assertIsNone(C.register(path, app, name, entry))
+                with self.assertRaises(ValueError):
+                    C.register(path, app, name, {"name": "another provider"})
+                path.write_bytes(saved + b"\n")
+                with self.assertRaises(ValueError):
+                    C.replace(path, *change)
+                self.assertEqual(path.read_bytes(), saved + b"\n")
+                path.write_bytes(saved)
+                C.replace(path, *change)
+                self.assertEqual(path.read_bytes(), text.encode())
+
+    def test_missing_and_invalid_configs(self):
+        for app, invalid in [("OpenCode", '{"providers": {}, "providers": {}}'), ("Hermes", "providers: [")]:
+            with self.subTest(app=app), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "app/config"
+                args = C.provider(app, 12345, "active", False, False)
+                change = C.register(path, app, *args)
+                self.assertIn("active", path.read_text())
+                C.replace(path, *change)
+                self.assertFalse(path.exists())
+                path.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    C.register(path, app, *args)
+                self.assertEqual(path.read_text(), invalid)
+
+    def test_tool_check_requires_a_real_tool_call(self):
+        server = {"health": {"model": "active"}}
+        chat = {"choices": [{"message": {"content": "OK"}}]}
+        call = {"function": {"name": "ping", "arguments": "{}"}}
+        tool = {"choices": [{"message": {"tool_calls": [call]}}]}
+        with mock.patch.object(C, "request", side_effect=[chat, chat, chat, tool, TimeoutError()]):
+            self.assertIn("tool call failed", C.check_model(server))
+            self.assertIn("tool call worked", C.check_model(server))
+            self.assertIn("timed out", C.check_model(server))
+        limited = {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]}
+        with mock.patch.object(C, "request", side_effect=[limited, tool]):
+            result = C.check_model(server)
+            self.assertIn("token limit", result)
+            self.assertIn("tool call worked", result)
+
+
+class UsageTest(unittest.TestCase):
+    def test_counts_cancelled_work_and_ignores_duplicate_or_stale_samples(self):
+        path = SANDBOX / "usage.db"
+        cfg = {"model_name": "demo", "args": ["--model", "demo-IQ3_M.gguf"]}
+        req = dict(time=2, prompt_tokens=50, output_tokens=5, decode_ms=2000, finish="cancel")
+        with mock.patch.object(M.usage, "DB", path):
+            M.usage.record("one", cfg, (10, 4, 3, 1), 1, 25)
+            M.usage.record("one", cfg, (10, 4, 3, 1), 2, 25)
+            M.usage.record("one", cfg, (60, 4, 8, 3), 4.5, 50, [(2, 120), (4, 280)], [req])
+            M.usage.record("one", cfg, (30, 4, 5, 2), 3, 50)
+            M.usage.record("one", cfg, (65, 8, 9, 4), 5, 35)
+            M.usage.record("two", cfg, (2, 0, 1, 1), 6, None)
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT input,cached,output,joules,quant FROM usage").fetchall(),
+                         [(10, 4, 3, 25, "IQ3_M"), (50, 0, 5, 160, "IQ3_M"),
+                          (5, 4, 1, 35, "IQ3_M"), (2, 0, 1, None, "IQ3_M")])
+
+    def test_board_energy_skips_idle_time_and_does_not_double_count_overlaps(self):
+        readings = [(1, 10), (2, 20), (3, 70), (4, 120), (7, 150), (8, 240)]
+        self.assertEqual(M.usage.energy_used(readings, [(7, 8), (1, 3), (2, 4)]), 200)
+        self.assertIsNone(M.usage.energy_used(readings, [(0, 3)]))
+        self.assertIsNone(M.usage.energy_used([(1, 60), (2, 5)], [(1, 2)]))
+
+    def test_missed_checkpoint_cannot_hide_later_usage(self):
+        path = SANDBOX / "missed.db"
+        profile = ROOT / "terminal/strata-test.json"
+        server = dict(source="app", pid=os.getpid(), since=M.since(os.getpid()), loaded=profile, port=19999)
+        samples = [((10, 0, 0, 1), False, 50, "test", []), TimeoutError(),
+                   ((260, 0, 0, 4), False, 50, "test", [])]
+        with mock.patch.object(M.usage, "DB", path), mock.patch.object(M.usage, "metrics", side_effect=samples):
+            M.usage.checkpoint(server)
+            with self.assertLogs(level="WARNING"):
+                M.usage.checkpoint(server)
+            M.usage.checkpoint(server)
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT SUM(input) FROM usage").fetchone(), (260,))
+
+    @mock.patch.object(M.usage, "nvidia", return_value=None)
+    @mock.patch("http.client.HTTPConnection")
+    def test_cache_is_included_in_strata_prompt_and_separate_in_llama(self, conn, _gpu):
+        response = conn.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = json.dumps({
+            "totals": {"prompt_tokens": 30, "reused": 25, "output_tokens": 6, "prompt_ms": 100, "decode_ms": 400},
+            "live": {"state": "idle"}, "engine": {"model": "demo"}, "hardware": {"gpu_power": 55},
+        }).encode()
+        for runtime in ("PolyStrata", "Strata"):
+            self.assertEqual(M.usage.metrics(8080, {"runtime": runtime}), ((5, 25, 6, .5), False, 55, "demo", []))
+        response.read.return_value = (b"llamacpp:prompt_tokens_total 5\nllamacpp:prompt_tokens_cached_total 25\n"
+                                      b"llamacpp:tokens_predicted_total 6\nllamacpp:prompt_seconds_total 0.1\n"
+                                      b"llamacpp:tokens_predicted_seconds_total 0.4\nllamacpp:requests_processing 0\n")
+        self.assertEqual(M.usage.metrics(8081, {"runtime": "llama.cpp", "model_name": "demo"}),
+                         ((5, 25, 6, .5), False, None, "demo", []))
 
 
 class StudioTest(unittest.TestCase):
@@ -63,6 +179,7 @@ class StudioTest(unittest.TestCase):
         for p in (mock.patch.object(M.strata, "executable", return_value=""),
                   mock.patch("benchmark.HISTORY", SANDBOX / self._testMethodName),
                   mock.patch.object(M, "outside_server", return_value=None),
+                  mock.patch.object(M.usage, "start"), mock.patch.object(M.usage, "checkpoint"),
                   mock.patch.object(M.subprocess, "run", run),
                   mock.patch.object(QMessageBox, "question", lambda *a, **k: self.answers.pop(0) if self.answers else Yes),
                   mock.patch.object(QMessageBox, "warning", lambda *a, **k: None),
@@ -112,6 +229,182 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(any(field.isVisibleTo(page) for field in fields))
         self.assertEqual(page.selected(), [("Short", 256), ("Long", 8192)])
         self.assertIn("4 measured runs", page.status.text())
+
+    def test_prepare_glimmer_and_compare_without_saving(self):
+        model = SANDBOX / "Muse-Glimmer-1.5-30B-IQ2_S.gguf"
+        model.touch()
+        draft = SANDBOX / "my draft.gguf"
+        draft.touch()
+        meta = {model: {"general.architecture": "muse-glimmer", "muse-glimmer.embedding_length": 6656},
+                draft: {"general.architecture": "dflash", "dflash.selector_rank": 256, "dflash.embedding_length": 6656}}
+        with mock.patch.object(llamacpp, "executable", return_value=sys.executable), \
+                mock.patch.object(M, "gguf_meta", side_effect=lambda path: meta.get(Path(path), {})), \
+                mock.patch.object(M, "run_engine_help", return_value="draft-dflash2"):
+            p = llamacpp.register(model)
+            self.addCleanup(p.unlink, missing_ok=True)
+            original = p.read_bytes()
+            self.w.refresh_models()
+            self.w.choose_config(p)
+            self.w.draft_options()
+            with mock.patch.object(self.w.draft_run, "fetch") as fetch:
+                self.w.draft_menu.actions()[0].trigger()
+                self.assertIn("Muse-Glimmer-1.5-30B", fetch.call_args.args[0])
+                self.assertTrue(fetch.call_args.kwargs["verify_existing"])
+            with mock.patch.object(M.QFileDialog, "getOpenFileName", return_value=(str(draft), "")):
+                self.w.choose_draft()
+            self.assertEqual(self.w.rows["--spec-type"].get(), "draft-dflash2")
+            self.w.other.setPlainText("--reasoning-effort low")
+            seen = []
+
+            def preview(dialog):
+                seen.extend(dialog.plans)
+                dialog.best = 1
+                return QDialog.DialogCode.Accepted
+
+            with mock.patch.object(M.tuning.TuneDialog, "exec", preview):
+                self.w.tune_btn.click()
+            self.assertIn(str(draft), seen[0][2]["args"])
+            self.assertNotIn("--spec-type", seen[1][2]["args"])
+            gpu = llamacpp.command(seen[0][2])
+            self.assertGreater(int(gpu[gpu.index("--fit-target") + 1]), 1024)
+            cpu = next(c for _, e, c in seen if e.get("--spec-draft-ngl") == "0")
+            self.assertNotIn("--fit-target", llamacpp.command(cpu))
+            self.assertNotIn("--fit-target", seen[0][2]["args"])
+            self.assertNotIn(str(draft), self.w.edited_config()["args"])
+            self.assertEqual(p.read_bytes(), original)
+            self.w.set_draft(draft)
+            self.assertTrue(self.w.save())
+            self.w.choose_config(p, force=True)
+            self.assertEqual(self.w.rows["--spec-draft-model"].get(), str(draft))
+            self.assertEqual(self.w.other.toPlainText(), "--reasoning-effort low")
+            with self.assertRaises(ValueError):
+                M.dflash_method(model, model)
+
+    def test_prepare_rejects_damaged_cached_drafter(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "draft.gguf"
+            path.write_bytes(b"bad")
+            with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+                I.download("repo", [(path.name, 3, "0" * 64)], path.parent, lambda _: None,
+                           lambda: False, verify_existing=True)
+            self.assertEqual(path.read_bytes(), b"bad")
+
+    def test_qwen_drafter_needs_the_companion_config_and_enables_drafting(self):
+        self.w.arch = "qwen4exp"
+        self.w.rows["--no-draft"].set(True)
+        self.w.rows["--window"].set("1")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.safetensors"
+            path.write_bytes(b"weights")
+            self.w.set_draft(path)
+            self.assertIsNone(self.w.rows["--draft-model"].get())
+            path.with_name("config.json").write_text("{}")
+            self.w.set_draft(path)
+            self.assertEqual(self.w.rows["--draft-model"].get(), str(path))
+            self.assertIsNone(self.w.rows["--window"].get())
+            self.assertFalse(self.w.rows["--no-draft"].get())
+            self.w.set_draft(None)
+            self.assertIsNone(self.w.rows["--draft-model"].get())
+
+    def test_tune_refuses_busy_server_and_restores_saved_model_afterwards(self):
+        self.running()
+        self.w.srv.update(health={"loaded": True}, answering=True)
+        p = self.w.selected()[0]
+        self.row.set("256")
+        with mock.patch.object(QMessageBox, "information"), mock.patch.object(self.w, "stop_service") as stop, \
+                mock.patch.object(M, "service", return_value=("inactive", None, [], None)), \
+                mock.patch.object(self.w, "start") as start:
+            self.assertFalse(self.w.prepare_tuning())
+            stop.assert_not_called()
+            self.w.srv["answering"] = False
+            self.assertTrue(self.w.prepare_tuning())
+            stop.assert_called_once()
+            self.w.srv = {}
+            self.w.restore_tuning()
+            start.assert_called_once_with(path=p, saved=True)
+            self.assertTrue(self.w.dirty())
+
+    def test_poly_tune_keeps_user_flags_and_writes_only_temporary_profile(self):
+        p, c = self.w.selected()
+        before = p.read_bytes()
+        self.w.rows["--max-context"].set("8192")
+        self.w.rows["--draft-model"].set("local.safetensors")
+        cfg = self.w.edited_config({"--draft-model": None, "--window": "4"})
+        self.assertNotIn("--draft-model", cfg["args"])
+        self.assertEqual(self.w.rows["--draft-model"].get(), "local.safetensors")
+        self.assertEqual(M.parse_args(M.effective_args(cfg))[1]["--window"], "4")
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = SANDBOX / "expert-profile.txt"
+            seed.write_text("before")
+            cfg["args"] += ["--expert-profile", str(seed)]
+            cmd, cwd = M.tuning.launch(cfg, ROOT, Path(tmp), 19111)
+            self.assertEqual(cwd, ROOT / "terminal")
+            trial = json.loads(Path(cmd[cmd.index("--config") + 1]).read_text())
+            self.assertEqual((trial["port"], trial["host"]), (19111, "127.0.0.1"))
+            self.assertIn("8192", M.effective_args(trial))
+            self.assertNotIn(str(seed), M.effective_args(trial))
+            self.assertEqual((Path(tmp) / "experts.txt").read_text(), "before")
+        self.assertEqual(p.read_bytes(), before)
+
+    def test_qwen4_tune_previews_memory_settings_without_saving(self):
+        self.running()
+        self.w.arch = "qwen4exp"
+        path = self.w.selected()[0]
+        before = path.read_bytes()
+        self.w.rows["--max-context"].set("8192")
+        self.w.rows["--vram-reserve-mib"].set("1536")
+        self.w.rows["--pool-uncached"].set(True)
+        seen = {}
+
+        def preview(dialog):
+            for i, (_, edits, cfg) in enumerate(dialog.plans):
+                flags = M.parse_args(M.effective_args(cfg))[1]
+                self.assertEqual(flags["--max-context"], "8192")
+                if "--ram-experts-mib" in flags:
+                    case = flags["--ram-experts-mib"], "--pool-uncached" in flags, flags["--vram-reserve-mib"]
+                    self.assertNotIn(case, seen)
+                    seen[case] = i
+            dialog.best = seen["8192", False, "1536"]
+            return QDialog.DialogCode.Accepted
+
+        with mock.patch.object(M.tuning.sys, "platform", "linux"), mock.patch.object(M.tuning.TuneDialog, "exec", preview):
+            self.w.tune()
+        self.assertEqual(set(seen), {("8192", False, "1536"), ("6144", True, "1536"),
+                                     ("8192", True, "1536"), ("10240", True, "1536"),
+                                     ("8192", True, "768"), ("8192", True, "1024")})
+        self.assertEqual(self.w.rows["--ram-experts-mib"].get(), "8192")
+        self.assertIsNone(self.w.rows["--pool-uncached"].get())
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_memory_trials_respect_support_and_skip_low_ram(self):
+        flags = {"--ram-experts-mib", "--pool-uncached", "--vram-reserve-mib"}
+        cases = [({"--lock-experts": True}, "qwen4exp"), ({}, "other"), ({"--gpu-layers": "auto"}, "qwen4exp")]
+        for values, arch in cases:
+            self.assertEqual(list(M.tuning.candidates(values, flags, 8, arch)), [("Current settings", {})])
+        with mock.patch.object(M.tuning.sys, "platform", "win32"):
+            self.assertFalse(any("--pool-uncached" in e for _, e in M.tuning.candidates({}, flags, 8, "qwen4exp")))
+        plans = [("Large pool", {"--ram-experts-mib": "10240"}, {})]
+        dialog = M.tuning.TuneDialog(self.w, ROOT, plans, "")
+        self.addCleanup(dialog.deleteLater)
+        with mock.patch.object(M.psutil, "virtual_memory", return_value=mock.Mock(available=13 * 1024**3)), \
+                mock.patch.object(dialog.trials, "measure") as measure:
+            dialog.compare()
+            measure.assert_not_called()
+        self.assertIn("Skipped", dialog.table.topLevelItem(0).text(4))
+
+    def test_tune_uses_medians_and_skips_failed_trials(self):
+        plans = [("Current", {}, {}), ("Failed", {}, {}), ("Faster", {}, {})]
+        dialog = M.tuning.TuneDialog(self.w, ROOT, plans, "")
+        self.addCleanup(dialog.deleteLater)
+        dialog.record(0, ([(90, v) for v in (1, 5, 200)], 0, 0))
+        dialog.record(1, ValueError("load failed"))
+        dialog.record(2, ([(80, v) for v in (9, 8, 7)], 100, 75))
+        with mock.patch.object(self.w, "restore_tuning"):
+            dialog.finished_trials(None)
+        self.assertEqual(dialog.best, 2)
+        self.assertEqual(dialog.table.currentItem().text(2), "8.0")
+        self.assertEqual(dialog.table.currentItem().text(3), "75/100")
+        self.assertTrue(dialog.run.isEnabled())
 
     def test_benchmark_history_keeps_completed_runs_and_edits(self):
         self.record_benchmark("Baseline")
@@ -327,7 +620,7 @@ class StudioTest(unittest.TestCase):
     def test_community_download_stops_model_only_before_setup(self):
         order = []
         run = I.SetupRun(self.w.setup_log)
-        with mock.patch.object(I, "download", lambda *a: order.append("download")), \
+        with mock.patch.object(I, "download", lambda *a, **k: order.append("download")), \
                 mock.patch.object(I.SetupRun, "start", lambda *a, **k: order.append("setup")):
             run.fetch("o/r", [], SANDBOX, ROOT, ["--yes"], before=lambda: order.append("stop"))
             end = time.monotonic() + 5
@@ -451,7 +744,7 @@ class StudioTest(unittest.TestCase):
             self.w.start()
         self.assertEqual(len(self.starts), 1)
         cmd = [str(x) for x in self.starts[0]]
-        for flag in ("--model", "--alias", "--port", "--host"):
+        for flag in ("--model", "--alias", "--port", "--host", "--metrics"):
             self.assertIn(flag, cmd)
         self.assertEqual(cmd[cmd.index("--model") + 1], str(gguf.resolve()))
         self.assertEqual(cmd[cmd.index("--alias") + 1], cfg["model_name"])
@@ -1124,6 +1417,8 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(len(w.cards[poly].runtimes), 3)
         self.assertTrue(w.add_runtime.isHidden())
         self.assertTrue(w.extra_flags.isHidden())
+        self.assertTrue(w.draft_btn.isHidden())
+        self.assertTrue(w.tune_btn.isHidden())
         self.assertFalse(w.rows["--context"].isHidden())
         self.assertIn("different runtime", self.load({"cfg:port": "9001"}))
         w.rows["--context"].set("16384")
@@ -1466,6 +1761,33 @@ class StudioTest(unittest.TestCase):
         self.w.closeEvent(e)
         self.assertEqual(stopped, runs)
         e.accept.assert_called_once()
+
+    def test_connect_uses_running_server_and_never_copies_its_key(self):
+        self.running()
+        self.w.srv.update(since=1, port=19876, health={"model": "actual"}, runtime="PolyStrata", key="runtime-secret")
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, XDG_CONFIG_HOME=folder, HERMES_HOME=folder), \
+                mock.patch.object(self.w.background, "run"):
+            dialog = C.Connections(self.w)
+            dialog.show()
+            self.addCleanup(dialog.close)
+            dialog.inventory({"data": [{"id": "actual"}]})
+            self.assertIn("discovery", dialog.entry)
+            dialog.fixed.click()
+            self.assertIn("actual", dialog.entry["models"])
+            dialog.fixed.click()
+            for index in range(4):
+                dialog.tabs.setCurrentIndex(index)
+                dialog.copy.click()
+                snippet = app.clipboard().text()
+                self.assertIn("127.0.0.1:19876/v1", snippet)
+                self.assertNotIn("runtime-secret", snippet)
+                if index < 2:
+                    dialog.add.click()
+                    self.assertNotIn("runtime-secret", dialog.path.read_text())
+                    dialog.add.click()
+                    self.assertFalse(dialog.path.exists())
+                else:
+                    self.assertIn("actual", snippet)
 
     def test_chat_browser_fallback_is_local_and_bound_to_the_running_model(self):
         self.running()

@@ -7,7 +7,7 @@ Pushing a tag like `v1.2.3` runs the tests, packages the tagged source and check
 To build locally on Linux, install uv, NSIS and zip, then run from the project root:
 
 ```sh
-uv run --python 3.12 --with PyQt6 --with psutil python -m unittest test_studio
+uv run --python 3.12 --with PyQt6 --with psutil --with PyYAML python -m unittest test_studio
 uv run --python 3.12 --with PyQt6 python packaging/build.py
 (cd dist && sha256sum --check SHA256SUMS)
 ```

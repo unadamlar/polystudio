@@ -47,6 +47,7 @@ def icon(name, colour="#c4c6c7"):
         "start": "M6 4v16l13-8z",
         "stop": "M5 5h14v14H5z",
         "chat": "M3 4h18v13H9l-6 4z",
+        "connect": "M9 15l6-6m-4-2 2-2a4.25 4.25 0 1 1 6 6l-3 3m-3 3-2 2a4.25 4.25 0 0 1-6-6l3-3",
         "folder": "M2 6V4h7l3 3h10v13H2z M2 10h20",
         "search": "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0zM15 15l6 6",
         "reset": "M4 10a8 8 0 1 1 1 7M4 4v6h6",

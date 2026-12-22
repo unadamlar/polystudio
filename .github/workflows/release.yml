@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: sudo apt-get update && sudo apt-get install -y nsis zip libegl1
-      - run: uv run --no-project --python 3.12 --with PyQt6 --with psutil python -m unittest test_studio
+      - run: uv run --no-project --python 3.12 --with PyQt6 --with psutil --with PyYAML python -m unittest test_studio
       - name: Build downloads
         env:
           VERSION: ${{ inputs.version }}

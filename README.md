@@ -27,6 +27,12 @@ Windows and macOS builds include Python and the app dependencies. Both are unsig
 
 Use **Stop** when you’re done. Closing the window can leave the model running.
 
+## Use a model in another app
+
+Start a model, then choose **Connect to apps** beside **Open chat**. Select **Add to OpenCode** (also used by OpenChamber) or **Add to Hermes**. Pick **PolyStudio** in the other app’s model picker. Studio leaves your default model alone.
+
+Use **Continue** or **Other apps** for copyable settings. **Test model** checks chat and a sample tool call locally. [Setup details and troubleshooting](docs/reference.md#connect-to-apps)
+
 ## Compare performance
 
 In **Benchmarks**, choose a model and runtime, then run **Short**, **Long** or **Both**. PolyStudio warms up the model and reports median prompt processing and generation speeds across three runs by default.
@@ -44,7 +50,7 @@ PolyStudio checks GitHub for new releases at startup and once an hour. Click the
 With Python 3.10 or later, run these commands from the repository folder in a virtual environment. On Windows, use `python` in place of `python3`.
 
 ```sh
-python3 -m pip install PyQt6 PyQt6-WebEngine psutil
+python3 -m pip install PyQt6 PyQt6-WebEngine psutil PyYAML
 python3 manager.py
 ```
 

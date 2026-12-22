@@ -616,6 +616,9 @@ llama_section(
     Setting("--gpu-layers", "GPU layers", "text", "auto",
             "Enter auto to let llama.cpp choose, all to request every layer on the GPU, or a whole number. "
             "Use 0 for CPU only. With all, the model may fail to load if GPU memory runs out."),
+    Setting("--fit-target", "Free GPU memory (MiB)", "text", "1024",
+            "Target free memory when fitting layers automatically. Studio adds space for a GPU DFlash drafter. "
+            "A comma-separated list sets exact per-GPU targets including the drafter."),
     Setting("--threads", "CPU threads", "int", "CPU default",
             "CPU threads used for generation. Leave blank to let llama.cpp choose."),
 )
@@ -629,6 +632,18 @@ llama_section(
     Setting("--flash-attn", "Flash attention", "choice", "auto",
             "Use flash attention to reduce memory use and speed up long contexts. auto lets llama.cpp decide.",
             choices=("auto", "on", "off")),
+)
+
+llama_section(
+    "Speculative decoding",
+    Setting("--spec-type", "Draft method", "text", "none",
+            "Use DFlash to prepare a drafter or select a local file. Clear the method and file to turn it off."),
+    Setting("--spec-draft-model", "External drafter", "text", "none",
+            "A second GGUF that guesses tokens for the main model to verify. Requires additional memory."),
+    Setting("--spec-draft-n-max", "Maximum draft tokens", "int", "3",
+            "More guesses can increase throughput when enough of them are accepted."),
+    Setting("--spec-draft-ngl", "Draft GPU layers", "text", "auto",
+            "Enter 0 to keep the drafter on the CPU, a layer count, auto or all."),
 )
 
 llama_section(

@@ -64,10 +64,33 @@ On Linux, PolyStudio uses a systemd user service when available. It keeps the ex
 - **Reading pictures:** In PolyStrata, for models that can read pictures, the **Reads pictures** switch turns it on or off. The first time, PolyStrata downloads the picture encoder and compiles the picture reader. After that it is instant for every model of that kind, fine-tunes such as uncensored versions included. For llama.cpp, select a matching local mmproj file under **Pictures** instead.
 - **Moved model files:** if a model's files are no longer where its settings say, Studio searches the home folder and mounted drives and points the settings at the new place.
 
+### Connect to apps
+
+**Connect to apps** uses the running server on this computer. The dialog shows the target file before you add a provider. Studio saves a `.polystudio-….bak` copy beside an existing file. **Undo addition** works while the dialog is open, provided the file hasn’t changed. Existing providers and the default model are left alone.
+
+- **OpenCode / OpenChamber** share the global OpenCode provider settings. Select **PolyStudio (port)** in OpenChamber’s model picker or in `/models` in OpenCode. On older OpenCode versions without gateway discovery, tick **List this model explicitly** before adding.
+- **Hermes** uses `$HERMES_HOME/config.yaml` or `~/.hermes/config.yaml`. Choose the provider in `/model`. Automatic setup requires PyYAML on Linux.
+- **Continue** gives you a model entry to append to `models` in `~/.continue/config.yaml`. For **Other apps**, choose OpenAI-compatible Chat Completions.
+
+Add once per port. If the running model appears in `/v1/models`, OpenCode and Hermes can discover later model changes on that port. Refreshing the list can take several minutes. Otherwise Studio lists the current model explicitly. If a provider with that name already has different settings, review the entry under `providers` in the file shown.
+
+For a protected server, set the environment variable shown in the dialog in the other app’s environment. Studio never puts the actual key in the provider entry or clipboard. **Test model** sends two short requests directly to the running server. It checks for a chat reply and a structured `ping` tool call without executing a tool. It doesn’t test the other app’s configuration.
+
+### Local usage history
+
+When Studio starts a server, it polls the local `/metrics` endpoint until that process exits. This continues after you close the window and includes requests from any client. On Linux the SQLite file is `$XDG_DATA_HOME/polystrata-studio/usage.db` (normally `~/.local/share/polystrata-studio/usage.db`). It sits beside benchmark history on all platforms. The reader saves no prompts, replies, keys or client identities.
+
+Each `usage` row records changes since the previous reading, with a Unix timestamp, model, quantization and runtime. Sum `input + cached + output` for total tokens. Strata and PolyStrata include cache hits in the prompt count. llama.cpp reports them separately and can update the prompt and output at different times. All reported tokens count together, including warm-ups and work completed before cancellation. Tune uses separate temporary servers.
+
+`seconds` measures inference. Where available, `joules` uses changes in the NVIDIA board energy counter during inference. Strata and PolyStrata report request times. For llama.cpp the reader estimates phase boundaries from cumulative timings and successive polls. If counter readings are unavailable, Studio estimates energy from sampled watts and duration. Without either source, the energy field stays NULL. Other work on the same GPU contributes to the readings. Studio takes a final reading before Stop. An abrupt server exit can lose the last changes.
+
 ## Settings
 
 Each setting is explained, with its default and a recommendation where there is one, and is highlighted when changed.
 
+- **Tune** compares the current settings (including unsaved edits) with alternatives on llama.cpp and strata-poly. It temporarily stops an idle Studio server and restarts it with its saved settings afterward. Each trial warms up, then generates 128 tokens on each of three short prompts. The highest median generation rate wins. Reasoning tokens count, so this measures generation speed, not time to the first visible word. Choose **Preview fastest** to review changes, then **Save** to keep them.
+- **Qwen4 memory trials** compare 6, 8 and 10 GiB of expert RAM. On supported Linux and macOS engines, Tune also compares direct reads with the file cache at 8 GiB. It tests 768, 1024 and 1536 MiB of free VRAM with the same 8 GiB pool unless you set a model VRAM limit. Tune skips duplicate settings, skips new pools that would leave less than 4 GiB available, and leaves locked experts alone. Short trials can differ from long coding sessions.
+- **DFlash** can download and verify a matching drafter for Muse Glimmer 1.5 30B on llama.cpp, or Qwen4 35B A3B and Inkling 2 Mini on PolyStrata. **Choose local drafter** accepts a matching GGUF on llama.cpp or safetensors on PolyStrata. Keep Qwen4’s drafter config.json beside its weights. Run **Tune** to compare with and without the external drafter. A drafter can slow generation if it pushes layers off the GPU.
 - **Finding things.** Ctrl+F finds settings even in collapsed sections. Clearing the search restores the sections you had open. **Advanced** (PolyStrata only) shows internal tuning, sub-settings and troubleshooting switches. **Changed** shows values that differ from defaults, including saved values.
 - **Saving.** Ctrl+S saves changes on My models. Restart a running model to use its new settings.
 - **Presets.** Save and load JSON presets within the same runtime. Loading a preset previews its settings before you save them. On Linux, llama.cpp presets default to `~/.config/polystudio/llama.cpp/presets/` and existing PolyStrata presets remain in `~/.config/polystrata/presets/`. PolyStudio omits API keys and aliases. For llama.cpp it also leaves extra command-line flags out of presets.
@@ -209,6 +232,8 @@ Studio reads engine flags and server settings from the model's run config. It ch
 | `model_files.py` | GGUF files and shards shared across configurations |
 | `manager.py` | the main window: models, run controls, settings, logs |
 | `benchmark.py` | prompt sizing, speed measurements and benchmark results |
+| `connections.py` | app setup, provider registration and local connection tests |
+| `tuning.py` | temporary trial servers and settings comparisons |
 | `schema.py` | PolyStrata and llama.cpp settings and recommendations |
 | `installer.py` | model discovery, downloads and PolyStrata installation |
 | `look.py` | the shared theme, icons, artwork and model lists |

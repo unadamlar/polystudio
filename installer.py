@@ -44,6 +44,19 @@ FEATURED = {
     "ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF": "Mistral 5 Flash · 422B",
 }
 
+# GGUF for llama.cpp, native DFlash2 weights for strata-poly. Qwen needs both files together.
+DFLASH = {
+    "glimmer-1.5-30b": ("unsloth/Muse-Glimmer-1.5-30B-GGUF", "2f2d818a542e31d00203291df69713c8fbbf11bf", [
+        ("dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf", 1883987232,
+         "06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9")]),
+    "qwen4-dflash2": ("RadixArk/Qwen4-35B-A3B-Dflash2", "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7", [
+        ("model.safetensors", 790326352, "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d"),
+        ("config.json", 2072, "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f")]),
+    "inkling-2-mini": ("strata-engine/Inkling-2-Mini-DFlash2", "04ecd36faef74e696f0a7b6b3c119264442a6234", [
+        ("Inkling-2-Mini-DFlash2-mix.safetensors", 551600700,
+         "cf7dbb08560dfd99544af0cdbab2915406fc571f516b19aff0fe113b9458d387")]),
+}
+
 
 def is_install(root):
     return (Path(root) / "terminal" / "serve" / "server.py").is_file()
@@ -598,18 +611,19 @@ def local_name(path, files):
     return Path(path).name
 
 
-def download(repo, files, folder, emit, stopped, rev="main"):
+def download(repo, files, folder, emit, stopped, rev="main", *, verify_existing=False):
     """Downloads files into folder as .part files (a rerun continues them), checks each one's sha256, then renames it."""
     folder.mkdir(parents=True, exist_ok=True)
     total, done, label, last = sum(f[1] for f in files), 0, repo.split("/")[-1], 0
     for path, size, sha in files:
         dest = folder / local_name(path, files)
-        if dest.exists() and dest.stat().st_size == size:
+        cached = dest.exists() and dest.stat().st_size == size
+        if cached and not (sha and verify_existing):
             done += size
             continue
         part = dest.with_name(dest.name + ".part")
         have = part.stat().st_size if part.exists() else 0
-        if not size or have < size:                     # else it all arrived before its check was cut short
+        if not cached and (not size or have < size):
             req = urllib.request.Request(f"{HF}/{repo}/resolve/{rev}/{urllib.parse.quote(path)}",
                                          headers={"User-Agent": "PolyStudio", **({"Range": f"bytes={have}-"} if have else {})})
             with urllib.request.urlopen(req, timeout=60) as r, open(part, "ab" if r.status == 206 else "wb") as out:
@@ -625,13 +639,18 @@ def download(repo, files, folder, emit, stopped, rev="main"):
         if sha:
             emit({"event": "ok", "message": f"Checking {dest.name}…"})
             h = hashlib.sha256()
-            with open(part, "rb") as f:
+            with open(dest if cached else part, "rb") as f:
                 while chunk := f.read(1 << 24):
+                    if stopped():
+                        raise InterruptedError("stopped")
                     h.update(chunk)
             if h.hexdigest() != sha:
+                if cached:
+                    raise ValueError(f"Checksum mismatch. Move {dest} aside and retry.")
                 part.unlink()
                 raise ValueError(f"{dest.name} arrived damaged (its checksum is wrong). Download it again.")
-        part.replace(dest)                              # over a wrong-sized copy: Windows' rename refuses that
+        if not cached:
+            part.replace(dest)
         done += size
 
 
@@ -733,7 +752,7 @@ class SetupRun(QWidget):
         if wait and self.proc:
             self.proc.waitForFinished(15000)
 
-    def fetch(self, repo, files, folder, root, args, rev="main", env=None, before=None, complete=None):
+    def fetch(self, repo, files, folder, root, args, rev="main", env=None, before=None, complete=None, verify_existing=False):
         """Downloads files from a Hugging Face repo first, then runs setup with args (None: no setup). before() runs
         between the two (stopping the model, which keeps running during the download). complete() runs after a
         download with no setup (llama.cpp registers the downloaded model) and returns the finished config."""
@@ -747,7 +766,7 @@ class SetupRun(QWidget):
             self.log.appendPlainText(f"Downloading {', '.join(f[0] for f in files)} from {HF}/{repo} to {folder}\n")
 
         def work():
-            download(repo, files, folder, self.progress.emit, lambda: self.stopping, rev)
+            download(repo, files, folder, self.progress.emit, lambda: self.stopping, rev, verify_existing=verify_existing)
             return root, args, env
         self.background.run(work, self.fetched)
 

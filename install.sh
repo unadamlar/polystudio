@@ -13,6 +13,10 @@ if ! python3 -c 'import PyQt6.QtWidgets, psutil' 2>/dev/null; then
     exit 1
 fi
 
+if ! python3 -c 'import yaml' 2>/dev/null; then
+    echo "Optional: install PyYAML for one-click Hermes setup. You can also copy the settings."
+fi
+
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 mkdir -p "$data/icons/hicolor/scalable/apps" "$data/applications"
 cp "$here/polystudio.svg" "$data/icons/hicolor/scalable/apps/polystrata-studio.svg"

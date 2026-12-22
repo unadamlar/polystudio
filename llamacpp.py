@@ -45,7 +45,10 @@ def register(path, ctx=8192):
 
 def parse_llama_args(args):
     vals, other = {}, []
-    aliases = {"-ngl": "--gpu-layers", "--n-gpu-layers": "--gpu-layers"}
+    aliases = {"-ngl": "--gpu-layers", "--n-gpu-layers": "--gpu-layers",
+               "--model-draft": "--spec-draft-model", "-md": "--spec-draft-model",
+               "-ngld": "--spec-draft-ngl", "--gpu-layers-draft": "--spec-draft-ngl",
+               "--n-gpu-layers-draft": "--spec-draft-ngl", "-fitt": "--fit-target"}
     for chunk in groups([aliases.get(arg, arg) for arg in args]):
         key = chunk[0]
         if key == "--model":
@@ -65,7 +68,7 @@ def settings(c):
 
 
 def updated(c, values, other):
-    for key in ("--ctx-size", "--threads", "--batch-size", "--ubatch-size"):
+    for key in ("--ctx-size", "--threads", "--batch-size", "--ubatch-size", "--spec-draft-n-max"):
         if key in values and (not values[key].isdecimal() or int(values[key]) < 1):
             raise ValueError(f"{key} must be a positive whole number.")
     if int(values.get("--ctx-size", 8192)) < 16:
@@ -80,19 +83,41 @@ def updated(c, values, other):
         raise ValueError("Choose a port from 1 to 65535.")
     if "--mmproj" in values and not Path(values["--mmproj"]).is_file():
         raise ValueError("Choose a local vision projector file.")
+    if "--fit-target" in values and not re.fullmatch(r"[0-9]+(,[0-9]+)*", values["--fit-target"]):
+        raise ValueError("Enter free GPU memory in MiB, separated by commas for multiple GPUs.")
+    if values.get("--spec-type") in ("draft-dflash", "draft-dflash2"):
+        draft = Path(values.get("--spec-draft-model", ""))
+        if not (draft if draft.is_absolute() else profiles_dir() / draft).is_file():
+            raise ValueError("Choose a local DFlash GGUF or clear the draft method.")
+    ngl = values.get("--spec-draft-ngl", "auto")
+    if ngl not in ("auto", "all") and not ngl.isdecimal():
+        raise ValueError("Draft GPU layers must be auto, all or a non-negative whole number.")
     reserved = {"--model", "-m", "--alias", "-a", "--host", "--port", "--parallel", "-np", "--log-file"}
     for token in other:
         if token.split("=")[0] in reserved:
             raise ValueError(f"PolyStudio manages {token.split('=')[0]}. Remove it from Other engine flags.")
     args = ["--model", model_path(c), "--ctx-size", values.get("--ctx-size", "8192"), "--gpu-layers", layers]
-    for key in ("--threads", "--batch-size", "--ubatch-size", "--flash-attn", "--mmproj"):
+    for key in ("--threads", "--batch-size", "--ubatch-size", "--flash-attn", "--mmproj",
+                "--fit-target", "--spec-type", "--spec-draft-model", "--spec-draft-n-max", "--spec-draft-ngl"):
         if key in values:
             args.extend([key, values[key]])
     return {**c, "args": args + other, "port": port}
 
 
 def command(c):
-    return [c["exe"], *c["args"], "--alias", c["model_name"], "--host", "127.0.0.1",
+    args = list(c["args"])
+    flags = dict(zip(args, args[1:]))
+    # llama.cpp b13523 fits the main model without counting DFlash's weights.
+    if (flags.get("--spec-type") in ("draft-dflash", "draft-dflash2")
+            and flags.get("--gpu-layers", "auto") == "auto" and flags.get("--spec-draft-ngl") != "0"):
+        draft = profiles_dir() / flags.get("--spec-draft-model", "")
+        margin = flags.get("--fit-target", "1024")
+        if draft.is_file() and margin.isdecimal():
+            reserve = (draft.stat().st_size + (1 << 20) - 1) // (1 << 20) + 256
+            if "--fit-target" not in args:
+                args.extend(["--fit-target", margin])
+            args[args.index("--fit-target") + 1] = str(int(margin) + reserve)
+    return [c["exe"], *args, "--alias", c["model_name"], "--host", "127.0.0.1",
             "--port", str(c["port"]), "--parallel", "1"]
 
 
