@@ -342,6 +342,12 @@ def engine_flags(c_json, mtime):
     help_text = run_engine_help(c)
     flags = set(re.findall(r"--[a-z0-9][a-z0-9-]*|int8k", help_text))
     kv = help_text.partition("--kv fmt")[2].partition("\n  --")[0]
+    if "k8v4" in kv:
+        flags.add("k8v4")
+    if "2.0 auto on Metal" in help_text:
+        flags.add("metal-draft-boost")
+    if "Metal:" in help_text.partition("--kv-block-cache [N]")[2].split("\n")[0]:
+        flags.add("metal-block-cache")
     if re.search(r"nvfp4 .*Apple Silicon Metal" if sys.platform == "darwin" else r"\bnvfp4\b", kv):
         flags.add("nvfp4")
     if "q8_0" in help_text.partition("--checkpoint-dtype")[2].partition("--")[0]:
@@ -386,6 +392,7 @@ def context(c):
         server = b""
     ctx["server_keys"] = {k for k in NEW_SERVER_KEYS if k[4:].encode() in server}
     ctx["auto_effort"] = b"def effective_effort_position(" in server
+    ctx["explicit_preserve"] = b"preserve_thinking_configured" in server
     if c and (m := model_path(c)):
         files = [f for f in shards(m) if f.is_file()]
         ctx["model_mib"] = sum(f.stat().st_size for f in files) >> 20
@@ -512,6 +519,7 @@ def vision_section(c, encoder, t):
 
 
 NEW_SERVER_KEYS = {"cfg:script_filter", "cfg:thinking_max_codeblocks", "cfg:max_active_decode",
+                   "cfg:min_answer_tokens", "cfg:exact_top_k", "cfg:qwen4_same_prefix",
                    "cfg:answer_room", "cfg:trace_events",
                    "cfg:decode_quantum", "cfg:degenerate_loop_guard", "cfg:reasoning_loop_recovery", "cfg:preserve_thinking"}
 def dflash_package(c, arch):
@@ -800,17 +808,20 @@ class Row(QFrame):
                                                                         or s.key in known)
         if s.key == "--batch-mtp" and known is not None and "--batch-mtp-max-seqs" not in known:
             self.fits = False  # older builds only understand the bare switch
-        if sys.platform == "darwin" and s.key in ("--draft-head-q4", "--draft-screen", "--kv-block-cache",
-                                                "--kv-block-stage-above", "--kv-resident"):
+        if sys.platform == "darwin" and s.key in ("--draft-head-q4", "--draft-screen", "--kv-resident"):
+            self.fits = False
+        if sys.platform == "darwin" and s.key in ("--kv-block-cache", "--kv-block-stage-above") and "metal-block-cache" not in (known or ()):
             self.fits = False
         if s.key == "--hc-fp8" and (ctx.get("sm") or 0) < 8.9:
+            self.fits = False
+        if s.key == "--disable-wddm-cliff-cap" and not (WINDOWS and ctx.get("sm")):
             self.fits = False
         if s.key == "--basinkv-pool-mib" and sys.platform != "darwin" and not ctx.get("sm"):
             self.fits = False
         if s.key == INKLING_BELL:
             self.fits = self.fits and ctx.get("inkling_bell", False)
         if s.key in NEW_SERVER_KEYS:
-            self.fits = s.key in ctx.get("server_keys", ())
+            self.fits = self.fits and s.key in ctx.get("server_keys", ())
         if s.key == "cfg:trace_events" and "--trace-events" not in (known or ()):
             self.fits = False
         d = self.t["default"]

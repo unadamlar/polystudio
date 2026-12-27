@@ -65,7 +65,17 @@ def kv_formats(ctx):
     flags = ctx.get("engine_flags")
     nvfp4 = "nvfp4" in (flags or ()) if sys.platform == "darwin" else ampere and (flags is None or "nvfp4" in flags)
     return (("fp16",) + (("q8_0",) if big or a in ("kolibri1", "flint", "lfm2moe", "laguna") else ())
-            + (("q4_0",) if big else ()) + (("nvfp4",) if a in QWEN4 and nvfp4 else ()))
+            + (("q4_0",) if big else ()) + (("k8v4",) if a in QWEN4 and "k8v4" in (flags or ()) else ())
+            + (("nvfp4",) if a in QWEN4 and nvfp4 else ()))
+
+
+def effort_default(ctx):
+    qwen4 = ctx.get("arch") in QWEN4
+    if "cfg:qwen4_same_prefix" in ctx.get("server_keys", ()):
+        return "start unless sharing across modes" if qwen4 else "start"
+    if not ctx.get("auto_effort"):
+        return "start"
+    return "end" if qwen4 else "end with prompt sharing or parked chats, otherwise start"
 
 
 QWEN4_SAMPLING = {
@@ -109,7 +119,8 @@ section(
             lambda ctx: "Gemma 4 can store both keys and values in 8 bits (int8), or only keys (int8k). "
             "The latter keeps values at fp16. Either can change answers." if ctx.get("arch") in GEMMA4 else
             "fp16 keeps full precision. q8_0 and fp8 roughly halve VRAM use. q4_0 and nvfp4 use roughly a quarter. "
-            "Lower precision can change answers. BasinKV has separate format settings.",
+            + ("k8v4 stores keys in 8 bits and values in 4. " if "k8v4" in kv_formats(ctx) else "")
+            + "Lower precision can change answers. BasinKV has separate format settings.",
             lambda ctx: "Use q8_0 for a balance of memory and precision." if "q8_0" in kv_formats(ctx) else "",
             lambda ctx: "q8_0" if "q8_0" in kv_formats(ctx) else "", choices=kv_formats),
     Setting("--kv-whole", "Reserve full context at load", "flag", "off",
@@ -121,7 +132,8 @@ section(
             "very long chats at some speed cost.",
             "Leave unset unless VRAM runs out on long chats.", "default", models=QWEN35 + QWEN4),
     Setting("--kv-block-cache", "GPU cache size in blocks", "int", "off",
-            "Qwen4 on CUDA or HIP. Keep conversation memory in RAM and cache this many blocks per layer on the GPU. "
+            "Keep Qwen4 conversation memory in RAM (file-backed on Metal) and cache this many blocks per layer on the GPU. "
+            "Metal requires fp16, q8_0 or nvfp4. "
             "Use multiples of 32 from 1024 to 1048576. Incompatible with BasinKV and GPU token limits. "
             "Full reservation and parallel requests disable it. The cache reserves RAM for the entire context at load. "
             "PolyStrata suggests this over BasinKV when the selected blocks must retain their original precision.",
@@ -180,6 +192,9 @@ section(
     Setting("--draft-model", "External drafter", "text", "none (built-in draft layer)",
             "Path to a separate draft model. Recent engines ignore this path when drafting is off. "
             "On Qwen4, clear it to return to the embedded MTP layer."),
+    Setting("--dflash2-conf-cut", "DFlash2 confidence cutoff", "text", "off",
+            "Stop drafting when cumulative confidence falls below this threshold. Enter auto, on, off or a number "
+            "from 0 to 1. Only affects DFlash2.", advanced=True, models=QWEN4),
     Setting("--draft-vocab", "Draft vocabulary", "int",
             lambda ctx: "131072 tokens" if ctx.get("arch") in QWEN35 + QWEN4 else "all of it",
             "The draft layer only guesses among the first N tokens of the vocabulary (0 = all). "
@@ -212,7 +227,8 @@ section(
     Setting("--draft-screen", "Shortlist draft words", "flag", "off",
             "On CUDA or HIP, screen candidates at 2 bits and score the shortlist again at full precision.",
             "Turn off Smaller draft head first. Clear Draft word list to screen the full vocabulary.", advanced=True, models=QWEN4),
-    Setting("--draft-cache-boost", "Draft layer cache priority", "float", "1",
+    Setting("--draft-cache-boost", "Draft layer cache priority", "float",
+            lambda ctx: "2 (auto)" if sys.platform == "darwin" and "metal-draft-boost" in (ctx.get("engine_flags") or ()) else "1",
             "Multiply the draft layer’s priority for keeping experts in VRAM (1 to 16).", advanced=True),
     Setting("--snap-dtype", "Draft snapshot format", "choice", "f32",
             "fp16 and bf16 halve the VRAM used to roll back guesses, with less precision.",
@@ -254,6 +270,9 @@ section(
 
 section(
     "GPU and RAM",
+    Setting("--disable-wddm-cliff-cap", "Ignore learned Windows VRAM limit", "flag", "off",
+            "Stop learning and applying the saved CUDA memory limit. Live Windows budget checks and allocation "
+            "rollback still apply.", advanced=True),
     Setting("--max-vram-mib", "Model VRAM limit (MiB)", "int",
             lambda ctx: ctx.get("max_vram") or "0 = off",
             "Limit the model’s GPU budget by keeping fewer experts in VRAM. Required allocations can still exceed "
@@ -289,6 +308,9 @@ section(
     Setting("--ple-direct", "Direct engram table reads", "flag", "off",
             "For models with an engram (PLE) table: reads it straight from disk with a small cache instead of "
             "through the file cache. Saves RAM. New and opt-in.", models=QWEN4),
+    Setting("--cold-expert-prefetch", "Read experts ahead of CPU use", "flag", "off",
+            "Ask the operating system to read each expert before the CPU needs it. Applies only without a cold RAM pool.",
+            advanced=True),
     Setting("--cold-lut-cache", "Repacked expert cache", "text", "auto",
             "For both LUT modes, auto saves repacked weights beside the GGUF. Enter off for RAM only, or a file path "
             "to move the cache. The engine treats on and 1 as file names. RAM use counts against the expert budget.",
@@ -417,8 +439,9 @@ section(
             "Without a thinking budget, end thinking early when the reply limit is at least 1,024 tokens or "
             "the context is running out. An explicit budget can still be trimmed.", advanced=True),
     Setting("cfg:preserve_thinking", "Keep earlier thinking", "cbool", "use the model template",
-            "On asks supported templates to keep reasoning from earlier turns, which can use more context. "
-            "Off leaves the choice to the template. Qwen4 keeps earlier thinking unless a request disables it.",
+            lambda ctx: "On asks supported templates to keep reasoning from earlier turns, which can use more context. " +
+            ("Off asks to discard earlier thinking. Qwen4 keeps it by default. A request can override this."
+             if ctx.get("explicit_preserve") else "Off leaves the choice to the template."),
             advanced=True),
     Setting("cfg:thinking_max_codeblocks", "Code blocks during thinking", "int", "0 = unlimited",
             "End thinking after this many complete fenced code blocks and move on to the answer."),
@@ -438,8 +461,11 @@ section(
             "Only the most likely words that add up to this share are considered.",
             "Leave unset for client control.", "default"),
     Setting("sampling:top_k", "Top K", "int", "client decides",
-            "Only the K most likely words are considered (0 = off; the engine keeps at most 64).",
+            "Limit sampling to the K most likely tokens. The server normally maps 0 and values above 64 to 64.",
             "Leave unset for client control.", "default"),
+    Setting("cfg:exact_top_k", "Pass through wider Top K values", "cbool", "server environment, otherwise off",
+            "Send 0 and values above 64 directly to strata-poly. Split serving still limits the list to 64. "
+            "By default STRATA_SERVE_EXACT_TOP_K takes priority over STRATA_POLY_FAST_TOPP.", advanced=True),
     Setting("sampling:min_p", "Min P", "float", "client decides",
             "Drops words less likely than this share of the top word.", "Leave unset for client control.", "default"),
     Setting("sampling:presence_penalty", "Presence penalty", "float", "client decides (engine: 0)",
@@ -456,6 +482,9 @@ section(
     Setting("cfg:fit_max_tokens", "Shorten reply limit to fit", "cbool", "on",
             "If a request asks for more reply tokens than the context has left, shorten the limit instead of "
             "refusing (off = refuse like llama.cpp).", "On.", "default"),
+    Setting("cfg:min_answer_tokens", "Minimum room for a reply", "int", "0 = 1024 or a quarter of a small context",
+            "When the reply limit is omitted or shortened to fit, reject prompts leaving fewer tokens than this. "
+            "This lets clients shorten the conversation before retrying.", advanced=True),
     Setting("cfg:drop_oldest", "Drop oldest turns when full", "cbool", "off",
             "When a conversation no longer fits, leave out its oldest turns (keeping the system prompt and last turn) "
             "instead of refusing."),
@@ -464,9 +493,12 @@ section(
     Setting("cfg:anthropic_thinking", "Thinking for Anthropic API", "choice", "model",
             "For Anthropic-style requests that don't ask for thinking: think as the model normally does, or not.",
             choices=("model", "on_request"), advanced=True),
-    Setting("cfg:effort_position", "Where thinking level goes", "choice",
-            lambda ctx: "start" if not ctx.get("auto_effort") else
-            "end" if ctx.get("arch") in QWEN4 else "end with prompt sharing or parked chats, otherwise start",
+    Setting("cfg:qwen4_same_prefix", "Reuse prompts across thinking modes", "cbool", "off unless enabled by the server environment",
+            "Put the thinking level at the end so Qwen4 can reuse the same cached prompt across modes. "
+            "Explicitly choosing start disables sharing.", advanced=True, models=QWEN4),
+    Setting("cfg:effort_position", "Where thinking level goes", "choice", effort_default,
+            lambda ctx: "Qwen4 ignores end unless prompt reuse across thinking modes is enabled."
+            if ctx.get("arch") in QWEN4 and "cfg:qwen4_same_prefix" in ctx.get("server_keys", ()) else
             "\"end\" keeps the prompt reusable when the thinking level changes between requests.",
             choices=("start", "end"), advanced=True),
     Setting("--eos-ids", "Stop tokens", "text", "the model's own",
@@ -507,6 +539,9 @@ section(
             "Experimental. The GPU schedules work for experts outside VRAM during parallel replies. "
             "Use one NVIDIA GPU or Apple Silicon, fp16 or supported fp8, no drafter, and no skipped or biased experts. "
             "On Mac, turn off expert deferral too. NVIDIA testing is still pending.", advanced=True, models=INKLING),
+    Setting("--gpu-resident-slots", "Conversations kept on the GPU", "text", "auto",
+            "For parallel requests, enter auto or 1 to the parallel request count plus one. "
+            "Use 1 to keep only one conversation on the GPU.", advanced=True),
     Setting("--batch-mtp", "Draft parallel replies", "choice", "off",
             "With parallel requests and a draft layer, guess ahead for each reply. Auto checks how often experts "
             "are already in VRAM. On recent CUDA engines Qwen4 can use DFlash2 across requests on one GPU "

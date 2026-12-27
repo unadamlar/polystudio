@@ -1,6 +1,7 @@
 """PolyStrata run configs, engine overrides and server command."""
 import json
 import re
+import sys
 from pathlib import Path
 
 from installer import venv_python
@@ -50,7 +51,7 @@ BARE_VALUES = {"--batch-mtp": "on", "--kv-block-cache": "4096"}
 FLAG_ALIASES = {"--slots": "--batch", "--kv-sparse": "--basinkv", "--dflash2": "--draft-model"}
 PAIRED_FLAGS = {"--loop-bf16", "--radix-prefix", "--stage-fit", "--moe-agg"} & ALL.keys()
 SAMPLING_ALIASES = {"repetition_penalty": "repeat_penalty", "penalty_last_n": "repeat_last_n"}
-BASIN_KEYS = {"--basinkv-resident", "--basinkv-cap", "--basinkv-index", "--basinkv-kv-quant", "--basinkv-alpha", "--basinkv-beta"}
+BASIN_KEYS = {key for key in ALL if key.startswith("--basinkv-")}
 # The server also accepts these engine options as top-level configuration.
 CONFIG_ALIASES = {k: k[2:].replace("-", "_") for k in ALL if k in BASIN_KEYS or k == "--basinkv" or k.startswith(
     ("--conversation-cache-disk-", "--conversation-cache-prefault-", "--shared-prefix-", "--conversation-cache-dir",
@@ -100,6 +101,8 @@ def stored_value(cfg, key, vals):
         value = (cfg.get("env") or {}).get(key[4:])
         return None if value is None else "on" if str(value) == "1" else "off"
     if key.startswith("--"):
+        if key == "--batch-mtp" and poly(cfg) and key not in vals and cfg.get("batch_mtp") is True:
+            return "on"
         if key == "--no-draft" and poly(cfg):
             mode = str(cfg.get("drafting")).strip().lower()
             if cfg.get("mtp") is False or mode == "off":
@@ -120,6 +123,13 @@ def stored_value(cfg, key, vals):
             override = key.startswith("--shared-prefix-") or key == "--conversation-cache-dir" or (
                 key == "--conversation-cache-disk-mib" and cfg.get("conversation_cache_dir") and isinstance(cfg[name], int) and cfg[name] > 0)
             if key not in vals or override:
+                if key in ("--basinkv-hot-quant", "--basinkv-pool-mib"):
+                    value = str(cfg[name]).strip().lower()
+                    if key == "--basinkv-hot-quant":
+                        return value if value in ("fp16", "q8_0") else None
+                    if value in ("none", "off"):
+                        return "0"
+                    return value if value == "auto" or re.fullmatch(r"[0-9]{1,12}", value) else None
                 if ALL[key].kind == "flag":
                     return True if cfg[name] is True else None
                 return str(cfg[name])
@@ -162,6 +172,12 @@ def typed(setting, text):
 
 
 def validate_settings(v, arch=None):
+    slots = v.get("--gpu-resident-slots", "auto")
+    if slots != "auto" and not re.fullmatch(r"[1-9]|1[0-7]", slots):
+        raise ValueError("Set GPU conversations to auto or a whole number from 1 to 17.")
+    cutoff = v.get("--dflash2-conf-cut", "off")
+    if cutoff not in ("auto", "on", "off") and not 0 <= float(cutoff) <= 1:
+        raise ValueError("Set DFlash2 confidence to auto, on, off or a number from 0 to 1.")
     pool = v.get("--basinkv-pool-mib", "off")
     if pool not in ("off", "none", "auto") and not re.fullmatch(r"[0-9]{1,12}", pool):
         raise ValueError("Set shared BasinKV memory to auto, off or a whole number of MiB.")
@@ -190,6 +206,8 @@ def validate_settings(v, arch=None):
     elif v.get("--basinkv-hot-quant", "fp16") != "fp16" or "--basinkv-qsa" in v:
         raise ValueError("Enable BasinKV before changing its GPU format or using the QSA index.")
     if "--kv-block-cache" in v:
+        if sys.platform == "darwin" and v.get("--kv", "fp16") not in ("fp16", "q8_0", "nvfp4"):
+            raise ValueError("The Metal block cache requires fp16, q8_0 or nvfp4.")
         blocks = int(v["--kv-block-cache"])
         if not 1024 <= blocks <= 1048576 or blocks % 32:
             raise ValueError("Use 1024 to 1048576 GPU cache blocks, in multiples of 32.")
@@ -214,7 +232,7 @@ def validate_settings(v, arch=None):
                 "--conversation-cache-min-tokens", "--conversation-cache-min-free-mib",
                 "--conversation-cache-disk-mib", "--conversation-cache-disk-queue-mib",
                 "--conversation-cache-disk-min-tokens", "--conversation-cache-prefault-mib",
-                "--shared-prefix-mib", "--kv-block-stage-above", "--draw-temp"):
+                "--shared-prefix-mib", "--kv-block-stage-above", "--draw-temp", "cfg:min_answer_tokens"):
         if float(v.get(key, 0)) < 0:
             raise ValueError(f"{ALL[key].label} must be zero or more.")
     if "--conversation-cache-dir" in v and int(v.get("--conversation-cache-disk-mib", 1)) <= 0:
@@ -284,6 +302,11 @@ def updated(c, values, other, original, arch):
                     c.pop("drafting")
             elif str(c.get("drafting")).strip().lower() == "mtp":
                 c.pop("drafting")
+        if key == "--batch-mtp" and poly(c) and c.get("batch_mtp") is True:
+            if v != original[key]:
+                c.pop("batch_mtp")
+            elif key not in flags:
+                continue
         if key == "--batch" and poly(c) and "parallel" in c and key not in flags:
             if v != original[key]:
                 c["parallel"] = max(1, int(v or 1))
