@@ -121,6 +121,8 @@ PolyStudio keeps each conversation in the page, not in a history file. Reloading
 
 ### PolyStrata chat cache
 
+To keep shared prompts across restarts, set **Shared prompt cache (MiB)** above zero and choose a private **Saved prompt folder**. On supported engines, set **Separate saved prompts by chat settings** to **auto** to keep separate disk caches when you change the chat template or the model's thinking settings. This is off by default. An explicit `STRATA_POLY_SHARED_PREFIX_BIND` environment setting takes precedence.
+
 Choose a private background chat cache folder under **Reusing earlier prompts**, then save and restart. On supported engines, the sidebar button saves eligible completed chats for the running model and reports how many it skipped. It also works with a configured overflow folder.
 
 > [!WARNING]
@@ -254,6 +256,7 @@ For testing, `POLYSTRATA_UNIT` changes the systemd unit name the app uses (defau
 - [PolyStrata's Qwen4 guide](https://github.com/simplexai-labs/PolyStrata/blob/bb3381bda362cfac82dd15ae5ff791f95672f9ce/docs/models/qwen4.md) covers Swift GSQ-RCO downloads, model-card sampling, when to switch from DFlash2 to embedded MTP and the choice between BasinKV and the block cache. [The Mac guide](https://github.com/simplexai-labs/PolyStrata/blob/bb3381bda362cfac82dd15ae5ff791f95672f9ce/docs/MAC.md#partial-cache-strata-poly-decode-controls) covers snapshot precision with a partial cache.
 - [PolyStrata's Inkling 2 guide](https://github.com/simplexai-labs/PolyStrata/blob/bb3381bda362cfac82dd15ae5ff791f95672f9ce/docs/models/inkling.md) covers GPU scheduling and small cards. [The engine](https://github.com/simplexai-labs/PolyStrata/blob/bb3381bda362cfac82dd15ae5ff791f95672f9ce/engine/src/poly/inkling2.cpp#L140-L168) limits Inkling to 15 batch slots and falls back to one request at a time with q8_0 or q4_0.
 - The [engine's memory budget](https://github.com/simplexai-labs/PolyStrata/blob/bb3381bda362cfac82dd15ae5ff791f95672f9ce/engine/src/poly/engine.cpp#L5667-L5685) explains what the VRAM limit can cover. The [checkpoint logic](https://github.com/simplexai-labs/PolyStrata/blob/bb3381bda362cfac82dd15ae5ff791f95672f9ce/engine/src/poly/conversations.hpp#L2860-L2867) shows when Radix saves a branch.
+- PolyStrata's [effort placement](https://github.com/simplexai-labs/PolyStrata/blob/de199322e3e839c69090258c755aca1f477e6943/terminal/serve/server.py#L12042-L12051) puts Qwen4's thinking level at the start. [Saved prompt matching](https://github.com/simplexai-labs/PolyStrata/blob/de199322e3e839c69090258c755aca1f477e6943/terminal/serve/server.py#L12927-L13006) uses the configured defaults and chat template.
 - Studio's own suggestions are in `schema.py` and `Manager.update_recommendations`. These include the general preference for q8_0 and the optional Qwen4 draft word list and 4-bit draft head.
 
 </details>

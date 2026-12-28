@@ -356,12 +356,14 @@ def engine_flags(c_json, mtime):
         flags.add("scaled-free-ram")
     if sys.platform != "darwin" and not re.search(r"--basinkv-pool-mib .*CUDA", help_text):
         flags.discard("--basinkv-pool-mib")
-    # Like the server, check the binary for the undocumented trace switch.
+    # These engine switches aren't listed in --help.
     if "--model" in flags and mtime is not None:
         try:
             with open(c["exe"], "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 if data.find(b"--trace-events") >= 0:
                     flags.add("--trace-events")
+                if data.find(b"STRATA_POLY_SHARED_PREFIX_BIND") >= 0:
+                    flags.add("shared-prefix-bind")
         except (OSError, ValueError):
             pass
     return frozenset(flags) if "--model" in flags else None
@@ -391,7 +393,9 @@ def context(c):
     except OSError:
         server = b""
     ctx["server_keys"] = {k for k in NEW_SERVER_KEYS if k[4:].encode() in server}
-    ctx["auto_effort"] = b"def effective_effort_position(" in server
+    ctx["auto_effort"] = b"_has_conversation_cache(cfg)" in server
+    ctx["fixed_qwen4_effort"] = (poly(c) and b"def _is_qwen4_effort_config(" in server
+                                 and "cfg:qwen4_same_prefix" not in ctx["server_keys"])
     ctx["explicit_preserve"] = b"preserve_thinking_configured" in server
     if c and (m := model_path(c)):
         files = [f for f in shards(m) if f.is_file()]
@@ -405,6 +409,7 @@ def context(c):
         ctx["ram_free_mib"] = (psutil.virtual_memory().available + held) >> 20
     if c and poly(c):
         env = {**os.environ, **(c.get("env") or {})}
+        ctx["prefix_bind_override"] = "STRATA_POLY_SHARED_PREFIX_BIND" in env
         ctx["max_vram"] = str(env.get("STRATA_MAX_VRAM_MIB") or "")
         if sys.platform == "darwin":
             ctx["ram_mib"] = psutil.virtual_memory().total >> 20
@@ -520,7 +525,7 @@ def vision_section(c, encoder, t):
 
 NEW_SERVER_KEYS = {"cfg:script_filter", "cfg:thinking_max_codeblocks", "cfg:max_active_decode",
                    "cfg:min_answer_tokens", "cfg:exact_top_k", "cfg:qwen4_same_prefix",
-                   "cfg:answer_room", "cfg:trace_events",
+                   "cfg:answer_room", "cfg:trace_events", "cfg:shared_prefix_bind",
                    "cfg:decode_quantum", "cfg:degenerate_loop_guard", "cfg:reasoning_loop_recovery", "cfg:preserve_thinking"}
 def dflash_package(c, arch):
     model = model_path(c)
@@ -823,6 +828,8 @@ class Row(QFrame):
         if s.key in NEW_SERVER_KEYS:
             self.fits = self.fits and s.key in ctx.get("server_keys", ())
         if s.key == "cfg:trace_events" and "--trace-events" not in (known or ()):
+            self.fits = False
+        if s.key == "cfg:shared_prefix_bind" and ("shared-prefix-bind" not in (known or ()) or ctx.get("prefix_bind_override")):
             self.fits = False
         d = self.t["default"]
         if s.kind in ("choice", "cbool"):     # refilled: a value set() added for the last model must not linger

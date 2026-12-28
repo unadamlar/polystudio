@@ -669,6 +669,42 @@ class StudioTest(unittest.TestCase):
         os.utime(term / "setup.py", (1, 1))
         self.assertEqual(M.vision_tables(str(term))["gpu_gb"], 8)
 
+    def test_effort_position_tracks_server_support(self):
+        row = self.w.rows["cfg:effort_position"]
+        with mock.patch.object(Path, "read_bytes", return_value=b"def _is_qwen4_effort_config("):
+            ctx = M.context(None)
+        row.apply(dict(ctx, arch="qwen4exp"))
+        self.assertEqual(row.t["default"], "start")
+        self.assertEqual(row.w.findText("end"), -1)
+        row.set("end")
+        self.assertEqual(row.get(), "end")  # preserve an existing profile
+        row.apply(dict(ctx, arch="nemochonk"))
+        self.assertGreater(row.w.findText("end"), 0)
+        self.assertEqual(row.t["default"], "start")
+        row.apply({"arch": "qwen4exp", "server_keys": {"cfg:qwen4_same_prefix"}})
+        self.assertGreater(row.w.findText("end"), 0)
+        row.apply({"arch": "qwen4exp", "auto_effort": True})
+        self.assertEqual(row.t["default"], "end")
+
+    def test_saved_prompt_binding_needs_matching_server_and_engine(self):
+        key = "cfg:shared_prefix_bind"
+        row = self.w.rows[key]
+        ctx = {"server_keys": {key}, "engine_flags": {"shared-prefix-bind"}}
+        for missing in ({"server_keys": set()}, {"engine_flags": set()}, {"prefix_bind_override": True}):
+            row.apply(ctx | missing)
+            self.assertFalse(row.fits)
+        row.apply(ctx)
+        self.assertTrue(row.fits)
+        self.w.rows["--shared-prefix-mib"].set("64")
+        self.w.rows["--shared-prefix-dir"].set(str(SANDBOX / "cache"))
+        row.set("auto")
+        cfg = self.w.edited_config()
+        self.assertEqual(cfg["shared_prefix_bind"], "auto")
+        self.assertEqual(M.polystrata.settings(cfg)[0][key], "auto")
+        values, other = M.polystrata.settings(cfg)
+        reset = M.polystrata.updated(cfg, values | {key: None}, other, values, None)
+        self.assertNotIn("shared_prefix_bind", reset)
+
     def test_qwen4_nvfp4_needs_matching_gpu_and_engine(self):
         row = self.w.rows["--kv"]
 

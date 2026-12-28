@@ -78,6 +78,15 @@ def effort_default(ctx):
     return "end" if qwen4 else "end with prompt sharing or parked chats, otherwise start"
 
 
+def effort_help(ctx):
+    if ctx.get("arch") in QWEN4:
+        if ctx.get("fixed_qwen4_effort"):
+            return "This server always puts the thinking level at the start for Qwen4. It ignores a saved end setting."
+        if "cfg:qwen4_same_prefix" in ctx.get("server_keys", ()):
+            return "Qwen4 ignores end unless prompt reuse across thinking modes is enabled."
+    return '"end" keeps the prompt reusable when the thinking level changes between requests.'
+
+
 QWEN4_SAMPLING = {
     "sampling:temperature": "1.0 with thinking, 0.7 without",
     "sampling:top_p": "0.95 with thinking, 0.80 without",
@@ -194,7 +203,8 @@ section(
             "On Qwen4, clear it to return to the embedded MTP layer."),
     Setting("--dflash2-conf-cut", "DFlash2 confidence cutoff", "text", "off",
             "Stop drafting when cumulative confidence falls below this threshold. Enter auto, on, off or a number "
-            "from 0 to 1. Only affects DFlash2.", advanced=True, models=QWEN4),
+            "from 0 to 1. Only affects DFlash2. Parallel decoding requires the engine's separate "
+            "STRATA_POLY_BATCH_DF2_CONF_CUT opt-in.", advanced=True, models=QWEN4),
     Setting("--draft-vocab", "Draft vocabulary", "int",
             lambda ctx: "131072 tokens" if ctx.get("arch") in QWEN35 + QWEN4 else "all of it",
             "The draft layer only guesses among the first N tokens of the vocabulary (0 = all). "
@@ -257,7 +267,8 @@ section(
             "cores; or a list like 2,4,6-9. Can help on CPUs with mixed core types"
             + (", which this one has." if ctx.get("e_threads") else "; this one has a single type.")),
     Setting("--prompt-batch", "Prompt batch size", "int", "1024 tokens",
-            "Read 1 to 4096 prompt tokens at a time. Larger batches can read long prompts faster, at about 1.4 MB of VRAM per token.",
+            "Read 1 to 4096 prompt tokens at a time. Larger batches can read long prompts faster, at about 1.4 MB of VRAM per token. "
+            "On Linux, recent engines can select 4096 automatically for a fully resident model on a 96 GiB Blackwell GPU.",
             "Leave unset.", "default"),
     Setting("--prompt-int8", "Faster prompts on RTX 20 cards", "flag", "off",
             "For NVIDIA RTX 20 series cards: reads prompts with 8-bit math, as newer cards already do. Faster prompts; "
@@ -355,10 +366,11 @@ section(
     Setting("--prompt-cache", "Conversation checkpoints", "int", "6",
             "Saved points in the conversation, about 150 MB of RAM each. When a client edits or regenerates the end "
             "of a chat, the model restarts from the nearest checkpoint instead of re-reading everything. 0 = only "
-            "plain continuations reuse the prompt.",
+            "plain continuations reuse the prompt. With Radix, some Apple Silicon models default to 8 checkpoints.",
             "Leave unset. Raise it if your chat app often edits or regenerates earlier turns.", "default"),
     Setting("--prompt-cache-every", "Checkpoint spacing", "int", "every 2048 tokens (0 = only at the end)",
-            "How often a checkpoint is saved while a long prompt is read."),
+            "How often a checkpoint is saved while a long prompt is read. Some CUDA and Metal engines adjust "
+            "the default to match the prompt batch size."),
     Setting("--conversation-cache-mib", "Parked conversations RAM", "text", "0 = off",
             "RAM for keeping other conversations ready, so switching between long chats (or between two apps) doesn't "
             "re-read them. \"auto\" = 40% of free RAM after loading, at most 8 GB.",
@@ -392,6 +404,10 @@ section(
             "Use when requests share a long system prompt or tool definitions."),
     Setting("--shared-prefix-dir", "Saved prompt folder", "text", "off",
             "Keep shared prompts across restarts. Use a private folder and set a positive shared prompt budget."),
+    Setting("cfg:shared_prefix_bind", "Separate saved prompts by chat settings", "choice", "off",
+            "With a saved prompt folder, auto separates cached prompts by chat template, thinking level, "
+            "its position and whether thinking is kept. STRATA_POLY_SHARED_PREFIX_BIND takes precedence.",
+            choices=("auto",), advanced=True),
     Setting("--conversation-cache-dir", "Overflow folder for parked chats", "text", "off",
             "When the parked chat RAM cache fills, save evicted chats to disk. Requires a RAM cache. "
             "Use a private folder. Files contain conversation data.", advanced=True),
@@ -495,12 +511,10 @@ section(
             choices=("model", "on_request"), advanced=True),
     Setting("cfg:qwen4_same_prefix", "Reuse prompts across thinking modes", "cbool", "off unless enabled by the server environment",
             "Put the thinking level at the end so Qwen4 can reuse the same cached prompt across modes. "
-            "Explicitly choosing start disables sharing.", advanced=True, models=QWEN4),
-    Setting("cfg:effort_position", "Where thinking level goes", "choice", effort_default,
-            lambda ctx: "Qwen4 ignores end unless prompt reuse across thinking modes is enabled."
-            if ctx.get("arch") in QWEN4 and "cfg:qwen4_same_prefix" in ctx.get("server_keys", ()) else
-            "\"end\" keeps the prompt reusable when the thinking level changes between requests.",
-            choices=("start", "end"), advanced=True),
+            "Explicitly choosing start disables sharing. Newer servers ignore this setting.", advanced=True, models=QWEN4),
+    Setting("cfg:effort_position", "Where thinking level goes", "choice", effort_default, effort_help,
+            choices=lambda ctx: ("start",) if ctx.get("arch") in QWEN4 and ctx.get("fixed_qwen4_effort")
+            else ("start", "end"), advanced=True),
     Setting("--eos-ids", "Stop tokens", "text", "the model's own",
             "Token ids that end a reply.", advanced=True),
 )
