@@ -669,6 +669,48 @@ class StudioTest(unittest.TestCase):
         os.utime(term / "setup.py", (1, 1))
         self.assertEqual(M.vision_tables(str(term))["gpu_gb"], 8)
 
+    def test_nano_keeps_working_memory_settings(self):
+        self.w.arch = "nemochonk"
+        rows = self.w.rows
+        sizes = {"--prompt-batch": "128", "--vram-reserve-mib": "2560"}
+        for key, value in sizes.items():
+            rows[key].set(value)
+            self.assertFalse(rows[key].off_rec())
+            self.assertTrue(rows[key].rec_btn.isHidden())
+        cfg = self.w.edited_config()
+        self.assertEqual({k: M.polystrata.settings(cfg)[0][k] for k in sizes}, sizes)
+        self.w.arch = "qwen4exp"
+        self.w.update_recommendations()
+        self.assertTrue(all(rows[k].off_rec() for k in sizes))
+
+    def test_nano_cache_modes_follow_the_installed_engine(self):
+        self.w.arch = "nemochonk"
+        rows = self.w.rows
+        keys = ("--kv", "--basinkv", "--basinkv-hot-quant", "--basinkv-qsa", "--basinkv-pool-mib")
+        ctx = {"arch": self.w.arch, "sm": 8.9, "engine_flags": set(keys)}
+        for key in keys:
+            rows[key].apply(ctx)
+        self.assertFalse(rows["--basinkv"].fits)
+        self.assertEqual(rows["--kv"].w.findText("q8_0"), -1)
+        ctx["engine_flags"].update(("nano-q8", "nano-basin"))
+        for key in keys:
+            rows[key].apply(ctx)
+        self.assertTrue(rows["--basinkv"].fits)
+        self.assertTrue(rows["--basinkv-pool-mib"].fits)
+        self.assertFalse(rows["--basinkv-hot-quant"].fits)
+        self.assertFalse(rows["--basinkv-qsa"].fits)
+        kv = rows["--kv"]
+        self.assertGreater(kv.w.findText("q8_0"), 0)
+        self.assertFalse(kv.off_rec())
+        kv.set("q8_0")
+        self.assertIn("q8_0", M.effective_args(self.w.edited_config()))
+        rows["--basinkv"].set(True)
+        self.assertIsNone(self.w.edited_config())
+        kv.use_recommended()
+        self.assertIn("--basinkv", M.effective_args(self.w.edited_config()))
+        for key, value in (("--basinkv-hot-quant", "q8_0"), ("--basinkv-qsa", True)):
+            self.assertIsNone(self.w.edited_config({key: value}))
+
     def test_effort_position_tracks_server_support(self):
         row = self.w.rows["cfg:effort_position"]
         with mock.patch.object(Path, "read_bytes", return_value=b"def _is_qwen4_effort_config("):

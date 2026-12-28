@@ -48,6 +48,7 @@ def ctx_help(ctx):
 
 # model types (GGUF general.architecture) as the engine names them
 QWEN35, QWEN4, INKLING, GEMMA4 = ("qwen35moe", "clover_moe"), ("qwen4exp",), ("inkling2", "inkling2_loop"), ("gemma4",)
+BASIN_MODELS = QWEN35 + QWEN4 + INKLING + ("nemochonk",)
 INKLING_BELL = "env:STRATA_POLY_INKLING_BELL_MULTI"
 
 
@@ -57,6 +58,8 @@ def kv_formats(ctx):
     ampere = (ctx.get("sm") or 0) >= 8
     if a in GEMMA4:
         return ("fp16", "int8", "int8k") if "int8k" in (ctx.get("engine_flags") or ()) else ("fp16",)
+    if a == "nemochonk":
+        return ("fp16", "q8_0") if "nano-q8" in (ctx.get("engine_flags") or ()) else ("fp16",)
     if a in INKLING:
         if sys.platform == "darwin":
             return ("fp16",)
@@ -124,14 +127,17 @@ section(
     "Context and conversation memory",
     Setting("--max-context", "Context length", "int", "8192 tokens", ctx_help,
             "Allow at least 16 tokens and room for the prompt and reply. With a block cache, longer limits reserve more RAM at startup."),
-    Setting("--kv", "Conversation memory format", "choice", "fp16",
+    Setting("--kv", "Conversation memory format", "choice",
+            lambda ctx: "auto, usually fp16" if ctx.get("arch") == "nemochonk" else "fp16",
             lambda ctx: "Gemma 4 can store both keys and values in 8 bits (int8), or only keys (int8k). "
             "The latter keeps values at fp16. Either can change answers." if ctx.get("arch") in GEMMA4 else
             "fp16 keeps full precision. q8_0 and fp8 roughly halve VRAM use. q4_0 and nvfp4 use roughly a quarter. "
             + ("k8v4 stores keys in 8 bits and values in 4. " if "k8v4" in kv_formats(ctx) else "")
             + "Lower precision can change answers. BasinKV has separate format settings.",
-            lambda ctx: "Use q8_0 for a balance of memory and precision." if "q8_0" in kv_formats(ctx) else "",
-            lambda ctx: "q8_0" if "q8_0" in kv_formats(ctx) else "", choices=kv_formats),
+            lambda ctx: "" if "q8_0" not in kv_formats(ctx) else
+            "Try q8_0 to save GPU memory on long chats. Leave unset for automatic selection." if ctx.get("arch") == "nemochonk"
+            else "Use q8_0 for a balance of memory and precision.",
+            lambda ctx: "q8_0" if ctx.get("arch") != "nemochonk" and "q8_0" in kv_formats(ctx) else "", choices=kv_formats),
     Setting("--kv-whole", "Reserve full context at load", "flag", "off",
             "Takes VRAM for the whole context length at start instead of as the chat grows. Fewer surprises late in a "
             "long chat, but less VRAM for the model the rest of the time, so shorter chats are slower.",
@@ -154,31 +160,31 @@ section(
             "Experimental: keeps a small part of the conversation memory on the GPU and moves the rest to RAM, picking "
             "the parts that matter for each step. PolyStrata suggests BasinKV when reply speed matters most and "
             "approximate recall is acceptable. It can miss occurrences in a long document.",
-            "Off, unless VRAM runs out on long chats.", "default", models=QWEN35 + QWEN4 + INKLING),
+            "Off, unless VRAM runs out on long chats.", "default", models=BASIN_MODELS),
     Setting("--basinkv-resident", "BasinKV: tokens kept on GPU", "int", "2048 per layer",
             "BasinKV only: how many recent tokens stay on the GPU (multiple of 256).", advanced=True,
-            models=QWEN35 + QWEN4 + INKLING),
+            models=BASIN_MODELS),
     Setting("--basinkv-cap", "BasinKV: blocks fetched per step", "int", "8",
             "BasinKV only: most memory blocks pulled from RAM per step (1-64). Higher is more accurate, slower.",
-            advanced=True, models=QWEN35 + QWEN4 + INKLING),
+            advanced=True, models=BASIN_MODELS),
     Setting("--basinkv-index", "BasinKV: index type", "choice", "quest",
             "BasinKV only: how it picks the blocks to fetch.", choices=("quest", "sphere"), advanced=True,
-            models=QWEN35 + QWEN4 + INKLING),
+            models=BASIN_MODELS),
     Setting("--basinkv-alpha", "BasinKV Quest radius weight", "float", "automatic",
             "Controls how Quest ranks memory blocks. Enter 0 to 1, or leave automatic. The engine uses 0.25 "
-            "for attention heads with at least 256 dimensions and 1 otherwise.", advanced=True, models=QWEN35 + QWEN4 + INKLING),
+            "for attention heads with at least 256 dimensions and 1 otherwise.", advanced=True, models=BASIN_MODELS),
     Setting("--basinkv-beta", "BasinKV sphere radius weight", "float", "0.10",
             "Controls how the sphere index ranks memory blocks. Enter zero or more.",
-            advanced=True, models=QWEN35 + QWEN4 + INKLING),
+            advanced=True, models=BASIN_MODELS),
     Setting("--basinkv-kv-quant", "BasinKV: RAM storage format", "choice", "int8",
             "BasinKV only: format of the conversation memory kept in RAM.", choices=("int8", "wht_int4"), advanced=True,
-            models=QWEN35 + QWEN4 + INKLING),
+            models=BASIN_MODELS),
     Setting("--basinkv-hot-quant", "BasinKV GPU format", "choice", "fp16",
             "With BasinKV, q8_0 nearly halves the memory for recent tokens. Leave the regular memory format at default.",
             choices=("fp16", "q8_0"), models=QWEN35 + QWEN4),
     Setting("--basinkv-pool-mib", "Shared BasinKV memory", "text", "off",
             "Share one RAM pool across requests instead of reserving space for each chat. Enter auto or a size "
-            "in MiB. A request can fail if the pool fills up. Requires BasinKV.", advanced=True, models=QWEN35 + QWEN4),
+            "in MiB. A request can fail if the pool fills up. Requires BasinKV.", advanced=True, models=QWEN35 + QWEN4 + ("nemochonk",)),
     Setting("--basinkv-qsa", "BasinKV: use the model's own index", "flag", "off",
             "BasinKV only: picks the blocks with Qwen4's own attention index instead of the index type above. It keeps "
             "that index in VRAM.", advanced=True, models=QWEN4),

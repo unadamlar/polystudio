@@ -364,6 +364,11 @@ def engine_flags(c_json, mtime):
                     flags.add("--trace-events")
                 if data.find(b"STRATA_POLY_SHARED_PREFIX_BIND") >= 0:
                     flags.add("shared-prefix-bind")
+                # Older help omits Nano even when the binary has its cache implementations.
+                if data.find(b"nemochonk-q8kv-") >= 0:
+                    flags.add("nano-q8")
+                if data.find(b"nemochonk:basinkv:") >= 0:
+                    flags.add("nano-basin")
         except (OSError, ValueError):
             pass
     return frozenset(flags) if "--model" in flags else None
@@ -822,6 +827,8 @@ class Row(QFrame):
         if s.key == "--disable-wddm-cliff-cap" and not (WINDOWS and ctx.get("sm")):
             self.fits = False
         if s.key == "--basinkv-pool-mib" and sys.platform != "darwin" and not ctx.get("sm"):
+            self.fits = False
+        if ctx.get("arch") == "nemochonk" and s.key.startswith("--basinkv") and "nano-basin" not in (known or ()):
             self.fits = False
         if s.key == INKLING_BELL:
             self.fits = self.fits and ctx.get("inkling_bell", False)
@@ -1950,6 +1957,10 @@ class Manager(QWidget):
 
         basin = rows["--basinkv"].get()
         parallel = rows["--batch"].get() not in (None, "0")
+        nano = self.arch == "nemochonk"
+        suggest("--prompt-batch", ("If a prompt runs out of GPU memory, try a smaller batch.", "") if nano else None)
+        suggest("--vram-reserve-mib", ("Leave room for prompt buffers. Keep a working reserve if the default runs out of memory.", "")
+                if nano else None)
         if basin:
             suggest("--kv", ("Leave at fp16. BasinKV uses its own GPU and RAM formats.", "default"))
         elif self.arch in INKLING and parallel:

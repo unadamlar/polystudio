@@ -203,6 +203,8 @@ def validate_settings(v, arch=None):
             raise ValueError("BasinKV needs at least 256 tokens on the GPU, in multiples of 256.")
         if arch in INKLING and "--draft-model" in v:
             raise ValueError("Inkling 2 cannot use an external drafter with BasinKV. Clear External drafter first.")
+        if arch == "nemochonk" and (v.get("--basinkv-hot-quant", "fp16") != "fp16" or "--basinkv-qsa" in v):
+            raise ValueError("Nano requires fp16 GPU storage with BasinKV. Reset the GPU format and turn off QSA.")
     elif v.get("--basinkv-hot-quant", "fp16") != "fp16" or "--basinkv-qsa" in v:
         raise ValueError("Enable BasinKV before changing its GPU format or using the QSA index.")
     if "--kv-block-cache" in v:
