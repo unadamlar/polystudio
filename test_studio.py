@@ -1,5 +1,6 @@
 """Offscreen tests in a sandbox install: they never start, stop or edit the real model (unit polystrata-test).
 Run: python3 -m unittest test_studio"""
+import hashlib
 import io
 import json
 import os
@@ -43,6 +44,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 import connections as C  # noqa: E402
+import image_catalog  # noqa: E402
 import image_engine as images  # noqa: E402
 import installer as I  # noqa: E402
 import llamacpp  # noqa: E402
@@ -87,7 +89,31 @@ class ImageRecipes(unittest.TestCase):
         for name in (net, vae):
             (folder / name).parent.mkdir(parents=True)
             (folder / name).touch()
-        self.assertEqual(install.missing("ming"), [clip])
+        with mock.patch.dict(images.FILES, {Path(n).stem: (None, 0) for n in (net, vae)}):
+            self.assertEqual(install.missing("ming"), [clip])
+
+    def test_image_download_resumes_checks_and_keeps_existing_files(self):
+        folder = SANDBOX / "image-download"
+        name = images.MODELS["flux"].files()[0]
+        dest = folder / name
+        dest.parent.mkdir(parents=True)
+        part = dest.with_name(dest.name + ".part")
+        part.write_bytes(b"abc")
+        spec = (images.FLUX, 6, hashlib.sha256(b"abcdef").hexdigest())
+        response = io.BytesIO(b"def")
+        response.status = 206
+        with mock.patch.dict(images.FILES, {dest.stem: spec}), mock.patch.object(
+                urllib.request, "urlopen", return_value=response) as get:
+            image_catalog.fetch(folder, [name], mock.Mock(), lambda: False)
+            self.assertEqual(get.call_args.args[0].get_header("Range"), "bytes=3-")
+            self.assertEqual(dest.read_bytes(), b"abcdef")
+            with self.assertRaises(FileExistsError):
+                image_catalog.fetch(folder, [name], mock.Mock(), lambda: False)
+            dest.unlink()
+            part.write_bytes(b"broken")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                image_catalog.fetch(folder, [name], mock.Mock(), lambda: False)
+            self.assertFalse(dest.exists() or part.exists())
 
     def test_only_share_an_offline_loopback_engine_from_the_configured_install(self):
         engine = images.Engine()
@@ -291,14 +317,34 @@ class StudioTest(unittest.TestCase):
         page.store.mkdir()
         (page.store / "main.py").touch()
         page.install.python.touch()
+        files = mock.patch.dict(images.FILES, {k: (repo, 1, sha) for k, (repo, _, sha) in images.FILES.items()})
+        files.start()
+        self.addCleanup(files.stop)
         for model in images.MODELS.values():
             for name in model.files():
                 path = page.store / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.touch()
+                path.write_bytes(b"x")
         self.w.nav[-1].click()
         page.reset()
         return page
+
+    def test_image_catalog_reuses_components_and_protects_local_files(self):
+        p = self.image_page()
+        name = images.MODELS["flux"].files()[0]
+        path = p.install.models / name
+        path.unlink()
+        dialog = image_catalog.Catalog(p, "flux")
+        self.assertEqual(dialog.missing, [name])
+        self.assertTrue(dialog.action.isEnabled())
+        self.assertEqual(dialog.files.text().count("Installed"), 2)
+        path.write_bytes(b"wrong size")
+        dialog.refresh()
+        self.assertFalse(dialog.action.isEnabled())
+        self.assertIn("Move it aside", dialog.status.text())
+        dialog.list.setCurrentRow(list(images.MODELS).index("minimax"))
+        self.assertFalse(dialog.action.isEnabled())
+        dialog.deleteLater()
 
     def test_images_create_edit_and_compare_exclude_restricted_model(self):
         p = self.image_page()

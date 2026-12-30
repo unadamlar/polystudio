@@ -57,6 +57,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from image_catalog import Catalog
 from image_engine import MODELS, Engine, Installation
 from installer import Background
 from look import icon
@@ -300,7 +301,8 @@ class Images(QSplitter):
         form.addLayout(sizes)
         form.addWidget(QFrame(objectName="rule"))
         self.all = button("Select all", self.select_all, "linkbtn")
-        form.addLayout(row(QLabel("Models", objectName="blanktitle"), None, self.all))
+        self.browse = button("Browse & download…", lambda: self.catalog())
+        form.addLayout(row(QLabel("Models", objectName="blanktitle"), None, self.browse, self.all))
         self.models = {}
         for key, model in MODELS.items():
             check = QCheckBox(model.name)
@@ -396,7 +398,7 @@ class Images(QSplitter):
         details = QPlainTextEdit(readOnly=True, accessibleName="Required image files")
 
         def check():
-            install = Installation(*(Path(f.text()).expanduser().absolute() for f in fields.values()))
+            install = Installation(*(Path(f.text()).expanduser().absolute() if f.text() else Path() for f in fields.values()))
             problem = install.problem()
             lines = [problem] if problem else []
             for key, model in MODELS.items():
@@ -408,6 +410,7 @@ class Images(QSplitter):
             ok.setEnabled(not problem and (not shared.isChecked() or (port.text().isdecimal() and port.hasAcceptableInput())))
             return install
 
+        layout.addWidget(QLabel("Save these paths, then use Browse & download in Images for missing files.", objectName="muted"))
         layout.addWidget(details)
         ok = button("Save", dialog.accept, "primary")
         layout.addLayout(row(None, button("Cancel", dialog.reject), ok))
@@ -425,8 +428,22 @@ class Images(QSplitter):
             for name in fields:
                 self.settings.setValue(name, str(getattr(self.install, name)))
             self.refresh_models()
-            self.display()
+            if not self.pictures:
+                self.display()
         dialog.deleteLater()
+
+    def catalog(self, key=None):
+        dialog = Catalog(self, key or next(iter(self.selected()), "flux"))
+        result = dialog.exec()
+        dialog.deleteLater()
+        if result == 2:
+            self.configure()
+            return
+        self.refresh_models()
+        if result and self.models[dialog.key].isEnabled():
+            self.models[dialog.key].setChecked(True)
+        if not self.pictures:
+            self.display()
 
     def refresh_models(self):
         problem = self.install.problem()
@@ -474,6 +491,8 @@ class Images(QSplitter):
         self.message.setToolTip("")
         self.message.setText("Use a seed from 0 to 2147483647." if not valid else
                              "One per model, same seed and size." if n > 1 else
+                             "Choose Image setup to connect ComfyUI." if not n and self.install.problem() else
+                             "Browse & download an image model." if not available and not n else
                              "Choose at least one model." if not n else "")
         self.message.setVisible(bool(self.message.text()))
 
@@ -647,6 +666,9 @@ class Images(QSplitter):
                 col.addWidget(QLabel("Set up local generation", objectName="blanktitle"))
                 col.addWidget(QLabel("Choose ComfyUI and your model folder.", objectName="muted"))
                 col.addWidget(button("Image setup…", self.configure, "primary"))
+            elif not any(box.isEnabled() for key, box in self.models.items() if key != "minimax"):
+                col.addWidget(QLabel("Choose an image model", objectName="blanktitle"))
+                col.addWidget(button("Browse & download…", lambda: self.catalog(), "primary"))
             else:
                 col.addWidget(QLabel("Drop an image here to edit", objectName="blanktitle"))
                 col.addWidget(QLabel("Or type a prompt to start from scratch.", objectName="muted"))

@@ -41,8 +41,35 @@ MODELS = {
 }
 
 
-def workflow(key, prompt, width, height, seed, reference=None):
+# Pin the exact files so browsing and planning a download work offline.
+FIBO = ("Comfy-Org/Fibo-2.0", "4742d4bec410034142c8e65559e5f00c6f29eccb")
+MING = ("Comfy-Org/Ming-Image", "6d403d8d73dcad7de33d60c856ceeb1e6a90e591")
+QWEN_REPO = ("Comfy-Org/Qwen-Image-2.1", "aacf31a6d48e707f352ecba714cee0680da3479b")
+FLUX = ("mosche-brain/FLUX.3-image-klein-int8-convrot", "345c34613290d655ec25961f00f9bf92857e614d")
+FILES = {
+    MODELS["flux"].weights: (FLUX, 5827874779, "847d8933548afd93df4af2cac2498e70891bf28d9dae06d695f536992e168fe2"),
+    MODELS["fibo"].weights: (FIBO, 8408562474, "063dd397395809fd22234c6bd32932cfcb22619f4d2282bdbf1dc58c406fe325"),
+    MODELS["edit"].weights: (FIBO, 8408562474, "1f6fa7c499191f405467123f655f11762661eaa5bd479d1da8f161398ef72c3b"),
+    MODELS["fibo"].encoder: (FIBO, 4858559240, "32de113cbf8282b02cbff0794b637b9d6676da09314a1db5a30bcea9bf4ee01c"),
+    MODELS["fibo"].decoder: (FIBO, 336211292, "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"),
+    MODELS["ming"].weights: (MING, 6175239953, "40732a86d99e47df8decc99acdee45ee42fd5d7ea6d3c70d5b6d40ec999a55a1"),
+    MODELS["ming"].encoder: (MING, 12813574339, "568f398909e5333877f8eae6167f97550541b6b568cf130da7b6900083c20cb0"),
+    MODELS["ming"].decoder: (MING, 253816696, "7f5bed402dc8c77dc2e0ab1929a85d4df433b7cf7b599dfa8c353da98db0b90a"),
+    MODELS["qwen"].weights: (QWEN_REPO, 7256783064, "cb74113cb03faecd79611b01fd7fd642f0aa60d6f0b95086abee214d75eaa57d"),
+    MODELS["turbo"].weights: (QWEN_REPO, 7256787829, "8144a0182964aa8403ad6dbc011db837304167d235161b9aabaa8532e967314c"),
+    MODELS["qwen"].encoder: (QWEN_REPO, 9350798360, "8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f"),
+    MODELS["qwen"].decoder: (QWEN_REPO, 675509688, "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9"),
+}
+
+
+def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cfg=None):
     model = MODELS[key]
+    steps = model.steps if steps is None else steps
+    cfg = model.cfg if cfg is None else cfg
+    if key == "turbo" and steps != model.steps:
+        raise ValueError("Qwen Image 2.1 Turbo uses a fixed eight-step schedule.")
+    if not 1 <= steps <= 100 or not 1 <= cfg <= 20:
+        raise ValueError("Use 1–100 steps and guidance from 1 to 20.")
     if key == "edit" and not reference:
         raise ValueError("Add an image for Fibo Edit Turbo.")
     graph = {}
@@ -84,14 +111,14 @@ def workflow(key, prompt, width, height, seed, reference=None):
                            resolution="keep resolution", **{"images.image0": ref})
                 neg = ["condition", 1]
             latent = node("latent", "EmptyFlux2LatentImage", **dims, batch_size=1)
-    sample = {"model": net, "positive": pos, "negative": neg, "latent_image": latent, "cfg": model.cfg}
+    sample = {"model": net, "positive": pos, "negative": neg, "latent_image": latent, "cfg": cfg}
     if key == "turbo":
         sigmas = node("schedule", "ManualSigmas",
                       sigmas="1, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0")
         method = node("method", "KSamplerSelect", sampler_name="euler")
         result = node("sample", "SamplerCustom", **sample, add_noise=True, noise_seed=seed, sampler=method, sigmas=sigmas)
     else:
-        result = node("sample", "KSampler", **sample, steps=model.steps, seed=seed, sampler_name="euler",
+        result = node("sample", "KSampler", **sample, steps=steps, seed=seed, sampler_name="euler",
                       scheduler="simple", denoise=1.)
     image = node("decode", "VAEDecode", samples=result, vae=vae)
     node("save", "PreviewImage", images=image)
@@ -109,12 +136,18 @@ class Installation:
             return "Choose the ComfyUI folder containing main.py."
         if not self.python.is_file():
             return "Choose the Python executable from ComfyUI’s environment."
-        if not (self.models / "diffusion_models").is_dir():
-            return "Choose the folder containing diffusion_models, text_encoders and vae."
+        if not self.models.is_absolute() or not self.models.is_dir():
+            return "Choose a folder for image models."
         return ""
 
     def missing(self, key):
-        return [name for name in MODELS[key].files() if not (self.models / name).is_file()]
+        missing = []
+        for name in MODELS[key].files():
+            path = self.models / name
+            spec = FILES.get(path.stem)
+            if not path.is_file() or (spec and path.stat().st_size != spec[1]):
+                missing.append(name)
+        return missing
 
 
 class Engine:
@@ -208,9 +241,9 @@ class Engine:
         data = self.request("/upload/image", body, "multipart/form-data; boundary=" + boundary)
         return data["name"] + " [temp]"
 
-    def render(self, key, prompt, width, height, seed, reference, cancelled):
+    def render(self, key, prompt, width, height, seed, reference, cancelled, **settings):
         self.check()
-        graph = workflow(key, prompt, width, height, seed, reference)
+        graph = workflow(key, prompt, width, height, seed, reference, **settings)
         start = time.monotonic()
         job = self.request("/prompt", {"prompt": graph, "client_id": self.client})["prompt_id"]
         while not cancelled.wait(.5):

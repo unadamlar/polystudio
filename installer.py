@@ -1129,6 +1129,8 @@ class Discover(QWidget):
         head.addWidget(QLabel("Download models", objectName="title"))
         head.addSpacing(14)
         head.addWidget(self.pc, 1)
+        self.image_models = QPushButton("Image models…", objectName="linkbtn")
+        head.addWidget(self.image_models)
         head.addWidget(self.reuse)
         head.addWidget(own)
 

@@ -1370,6 +1370,7 @@ class Manager(QWidget):
         split.addWidget(panel)
         split.setSizes([480, 690])
         self.discover = Discover(self)
+        self.discover.image_models.clicked.connect(self.browse_image_models)
         self.discover.added.connect(self.model_added)
         self.discover.runs_changed.connect(self.update_buttons)
         disc, _ = pane("center", self.discover)
@@ -3312,6 +3313,10 @@ class Manager(QWidget):
 
     def installed_files(self):
         return {Path(m).name for _, c in self.cfgs if (m := model_path(c))}
+
+    def browse_image_models(self):
+        self.pages.setCurrentWidget(self.images)
+        self.images.browse.click()
 
     def show_discover(self):
         self.pages.setCurrentIndex(1)
