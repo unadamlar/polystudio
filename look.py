@@ -37,6 +37,8 @@ GREEN, AMBER, RED, GREY = "#86d9b2", "#efbd70", "#ff8e83", "#a4a7a9"
 def icon(name, colour="#c4c6c7"):
     paths = {
         "library": "M3 4h4v16H3z M10 4h3v16h-3z M16 5l3-1 3 15-3 1z",
+        "images": "M3 4h18v16H3z M3 17l6-6 4 4 3-3 5 5 M15 8a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
+        "left": "M15 6l-6 6 6 6",
         "download": "M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5",
         "benchmark": "M3 19a10 10 0 1 1 18 0M12 14l5-6M5 14h1M12 6v1M18 14h1",
         "refresh": "M20 10a8 8 0 1 0-1 7M20 4v6h-6",
@@ -139,6 +141,12 @@ QPushButton#contextMode[edge="last"] { border-top-right-radius: 8px; border-bott
 QPushButton#contextMode:checked { background: #493126; border-color: ACCENT; color: white; font-weight: 600; }
 QComboBox QAbstractItemView { background: #242627; border: 1px solid #515455; selection-background-color: #73402b; }
 QPlainTextEdit { font-size: 9pt; background: #141617; padding: 10px; }
+QPlainTextEdit#imagePrompt { font-size: 11pt; }
+QScrollArea#imageResults, QPushButton#picture { background: #141617; border: 1px solid #141617; }
+QPushButton#picture:hover, QPushButton#picture:focus { border-color: ACCENT; }
+QListWidget#imageHistory::item { padding: 9px; color: #c4c6c7; }
+QListWidget#imageHistory::item:hover { background: #252728; }
+QListWidget#imageHistory::item:selected { background: #392b25; color: #ffab80; }
 QTextBrowser { background: #17191a; border: 1px solid #393c3e; selection-background-color: #88432a; }
 QTextBrowser#readme { background: transparent; border: none; }
 QListWidget { padding: 0; border: none; outline: none; }

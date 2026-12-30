@@ -27,6 +27,16 @@ Windows and macOS builds include Python and the app dependencies. Both are unsig
 
 Use **Stop** when you’re done. Closing the window can leave the model running.
 
+## Create and edit images
+
+Open **Images**. On a new machine, choose **Image setup…** and point Studio at [ComfyUI](https://github.com/Comfy-Org/ComfyUI), its Python executable and your models folder. The setup window lists the exact files each model needs. Studio uses local weights and starts ComfyUI in the background. [Setup and supported models](docs/reference.md#local-images)
+
+Type a prompt and choose **Generate**. To edit, drop an image into the page or paste one into the prompt box, then describe what should change. Select several models to try the same prompt, image, size and seed once on each. **Select all** skips MiniMax.
+
+Click a result to see it beside the original. Hold **Space** to see the original in place, or choose **Slider** to drag a divider across the two images. Scroll to zoom, drag to pan and use the arrow keys to switch models. **Edit this image** starts a new edit.
+
+**Save setup…** keeps a named starting point in the sidebar. Runs are saved automatically in **Pictures/PolyStudio**. Choose **Open folder** to find the PNGs.
+
 ## Use a model in another app
 
 Start a model, then choose **Connect to apps** beside **Open chat**. Select **Add to OpenCode** (also used by OpenChamber) or **Add to Hermes**. Pick **PolyStudio** in the other app’s model picker. Studio leaves your default model alone.

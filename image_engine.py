@@ -9,6 +9,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlencode
 
 
 @dataclass(frozen=True)
@@ -26,7 +27,7 @@ class Model:
                 f"vae/{self.decoder}.safetensors")
 
 
-QWEN = dict(encoder="qwen3vl_8b_int8_convrot", decoder="qwen_image_2.1_vae_bf16")
+QWEN = {"encoder": "qwen3vl_8b_int8_convrot", "decoder": "qwen_image_2.1_vae_bf16"}
 MODELS = {
     "flux": Model("FLUX.3 Klein", "flux3-image-klein-int8-convrot", "flux3", 16),
     "fibo": Model("Fibo 2.0 Dev", "fibo2_dev_int8_convrot", "fibo2", 20, 5),
@@ -53,9 +54,9 @@ def workflow(key, prompt, width, height, seed, reference=None):
     net = node("model", "UNETLoader", unet_name=model.weights + ".safetensors", weight_dtype="default")
     clip = node("clip", "CLIPLoader", clip_name=model.encoder + ".safetensors", type=model.kind)
     vae = node("vae", "VAELoader", vae_name=model.decoder + ".safetensors")
-    dims = dict(width=width, height=height)
+    dims = {"width": width, "height": height}
     ref = node("source", "LoadImage", image=reference) if reference else None
-    inputs = dict(clip=clip, prompt=prompt, vae=vae)
+    inputs = {"clip": clip, "prompt": prompt, "vae": vae}
     if ref:
         inputs["images.image_1"] = ref
     if model.kind == "fibo2":
@@ -83,7 +84,7 @@ def workflow(key, prompt, width, height, seed, reference=None):
                            resolution="keep resolution", **{"images.image0": ref})
                 neg = ["condition", 1]
             latent = node("latent", "EmptyFlux2LatentImage", **dims, batch_size=1)
-    sample = dict(model=net, positive=pos, negative=neg, latent_image=latent, cfg=model.cfg)
+    sample = {"model": net, "positive": pos, "negative": neg, "latent_image": latent, "cfg": model.cfg}
     if key == "turbo":
         sigmas = node("schedule", "ManualSigmas",
                       sigmas="1, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0")
@@ -93,7 +94,7 @@ def workflow(key, prompt, width, height, seed, reference=None):
         result = node("sample", "KSampler", **sample, steps=model.steps, seed=seed, sampler_name="euler",
                       scheduler="simple", denoise=1.)
     image = node("decode", "VAEDecode", samples=result, vae=vae)
-    node("save", "SaveImage", images=image, filename_prefix=key)
+    node("save", "PreviewImage", images=image)
     return graph
 
 
@@ -117,11 +118,13 @@ class Installation:
 
 
 class Engine:
-    """Only Studio submits to this process. Closing it releases the model cache."""
+    """Own a private process, or use a matching offline ComfyUI on a configured port."""
     process = None
     temp = None
+    shared = False
 
     def stop(self):
+        self.shared = False
         if self.process is not None:
             if self.process.poll() is None:
                 self.process.kill()
@@ -131,12 +134,17 @@ class Engine:
             self.temp.cleanup()
             self.temp = None
 
-    def request(self, path, body=None):
+    def request(self, path, body=None, content="application/json"):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
-            conn.request("POST" if body else "GET", path, json.dumps(body).encode() if body else None,
-                         {"Content-Type": "application/json"})
+            if isinstance(body, dict):
+                body = json.dumps(body).encode()
+            conn.request("POST" if body else "GET", path, body, {"Content-Type": content})
             response = conn.getresponse()
+            if response.status == 200 and path.startswith("/view?"):
+                return response.read()
+            if response.headers.get_content_type() != "application/json":
+                raise RuntimeError(f"Unexpected reply from port {self.port} ({response.status}).")
             data = json.load(response)
             if response.status != 200:
                 raise RuntimeError(f"ComfyUI rejected this request: {str(data.get('node_errors') or data)[:450]}")
@@ -145,21 +153,34 @@ class Engine:
             conn.close()
 
     def check(self):
-        if self.process.poll() is not None:
+        if self.process and self.process.poll() is not None:
             log = (self.root / "engine.log").read_text(errors="replace").strip().splitlines()
             raise RuntimeError("ComfyUI stopped. " + (log[-1][:400] if log else "Check the Python environment."))
 
-    def start(self, install, cancelled):
+    def start(self, install, cancelled, port=0):
         if self.process and self.process.poll() is None:
             return
         self.stop()
+        self.client = uuid.uuid4().hex
+        if port:
+            self.port = port
+            try:
+                args = self.request("/system_stats")["system"]["argv"]
+            except ConnectionRefusedError:
+                pass
+            else:
+                if (not args or Path(args[0]) != install.comfy / "main.py" or "--offline" not in args
+                        or "--listen" not in args or args[args.index("--listen") + 1] != "127.0.0.1"):
+                    raise RuntimeError(f"Port {port} isn’t running this offline ComfyUI. Check Image setup.")
+                self.shared = True
+                return
         self.temp = tempfile.TemporaryDirectory(prefix="polystudio-images-")
         self.root = Path(self.temp.name)
         (self.root / "input").mkdir()
         paths = self.root / "paths.yaml"
-        paths.write_text(json.dumps({"studio": dict(base_path=str(install.models), is_default=True,
-                                                   diffusion_models="diffusion_models", text_encoders="text_encoders",
-                                                   vae="vae")}))
+        paths.write_text(json.dumps({"studio": {"base_path": str(install.models), "is_default": True,
+                                                   "diffusion_models": "diffusion_models", "text_encoders": "text_encoders",
+                                                   "vae": "vae"}}))
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
@@ -179,26 +200,30 @@ class Engine:
                 continue
         raise InterruptedError
 
-    def render(self, key, prompt, width, height, seed, source, cancelled):
+    def upload(self, png):
+        boundary = uuid.uuid4().hex
+        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="type"\r\n\r\ntemp\r\n'
+                f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="{boundary}.png"\r\n'
+                'Content-Type: image/png\r\n\r\n').encode() + png + f"\r\n--{boundary}--\r\n".encode()
+        data = self.request("/upload/image", body, "multipart/form-data; boundary=" + boundary)
+        return data["name"] + " [temp]"
+
+    def render(self, key, prompt, width, height, seed, reference, cancelled):
         self.check()
-        reference = None
-        if source:
-            reference = uuid.uuid4().hex + ".png"
-            (self.root / "input" / reference).write_bytes(source.read_bytes())
         graph = workflow(key, prompt, width, height, seed, reference)
         start = time.monotonic()
-        job = self.request("/prompt", {"prompt": graph})["prompt_id"]
-        while not cancelled.wait(.4):
+        job = self.request("/prompt", {"prompt": graph, "client_id": self.client})["prompt_id"]
+        while not cancelled.wait(.5):
             self.check()
-            record = self.request("/history/" + job).get(job)
-            if not record:
+            record = self.request("/api/jobs/" + job)
+            if record["status"] in ("pending", "in_progress"):
                 continue
-            if "save" not in record["outputs"]:
-                for event, details in record["status"]["messages"]:
-                    if event == "execution_error":
-                        raise RuntimeError(details.get("exception_message", "Image generation failed.")[:450])
-                raise RuntimeError("ComfyUI stopped before saving the image.")
+            if "save" not in record.get("outputs", {}):
+                details = record.get("execution_error") or {}
+                raise RuntimeError(details.get("exception_message", "ComfyUI stopped before saving the image.")[:450])
             image = record["outputs"]["save"]["images"][0]
-            path = self.root / "output" / Path(image["filename"]).name
-            return path, time.monotonic() - start
+            png = self.request("/view?" + urlencode({k: image[k] for k in ("filename", "subfolder", "type")}))
+            return png, time.monotonic() - start
+        if self.shared:
+            self.request(f"/api/jobs/{job}/cancel", {})
         raise InterruptedError

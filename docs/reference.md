@@ -134,6 +134,26 @@ Choose a private background chat cache folder under **Reusing earlier prompts**,
 > [!WARNING]
 > The files contain conversation data and let the engine reuse earlier work. They are not readable chat transcripts. Use private folders.
 
+## Local images
+
+Use **Images → Image setup…** with an existing ComfyUI installation. The image engine is separate from the chat runtimes. Studio doesn’t install Python packages or download weights for it.
+
+1. Select the ComfyUI folder containing `main.py` and the Python executable you use to run it. Pick the executable inside its virtual environment, even if it links to another Python.
+2. Select the parent of `diffusion_models`, `text_encoders` and `vae`. Setup lists the exact filenames for each model and highlights missing files. Keep those names directly inside each subfolder.
+3. Use a recent ComfyUI with the built-in nodes for your models. Studio starts a loopback-only process with `--offline`, custom nodes disabled and a temporary working directory. **Release memory** stops it. Studio also stops it after three idle minutes, when you start a chat model or when Studio closes.
+
+If another app already runs the same ComfyUI installation, you can opt into sharing its port in **Image setup…**. The server must have been started with the absolute path to the same `main.py`, `--offline` and `--listen 127.0.0.1`. It must have access to the same model files. If the port is closed, Studio starts its own process. Other clients on a shared engine may see the prompts and images in its job history and temporary files. Studio cancels only its own job and leaves the shared process and its memory cache running.
+
+### Models and comparisons
+
+The included settings use INT8 ConvRot for FLUX.3 Klein, Fibo 2.0 Dev, Fibo 2.0 Edit Turbo, Ming 0.2 Design and both Qwen Image 2.1 variants. FLUX and Fibo share a Qwen3-VL 4B encoder and FLUX.2 decoder. Ming uses the smaller Ling W4A8 encoder. The two Qwens use a Qwen3-VL 8B encoder. Fibo Edit Turbo requires an image. MiniMax H3 Image uses pruned W4A8 weights and requires a separate selection and licence confirmation. Check the [licence](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE) for the computer running inference.
+
+For edits, Studio scales the entire image to about one megapixel, rounding dimensions to multiples of 32. It keeps the original for comparison. Models run one at a time with the same input and seed but their own settings. A seed helps reproduce a run within a model; different models can interpret it differently. Clear the seed field for a new random seed.
+
+While rendering, the percentage tracks the current model’s refinement steps. With Qt WebSockets, Studio estimates the time left in this stage from completed steps. Decoding and saving follow. The times above results are individual measurements from submission to retrieval, including queueing and loading, excluding engine startup.
+
+The system Pictures folder contains `PolyStudio/` with a directory per run or saved setup. Each contains `run.json` (including your prompt and seed), `input.png` for edits and a PNG per successful model. A cancellation keeps finished images. To remove an entry, move its directory out of `PolyStudio/` and reopen **Images**. Treat generation files as private: shared engines may also embed prompts in PNG metadata.
+
 ## Benchmark a model
 
 Open **Benchmarks** and pick a model and runtime from the dropdown. Choose **Short** (about 512 prompt tokens), **Long** (about 8,192), or **Both**. Open **Options** to adjust prompt sizes, output limit and runs, or add a benchmark name and a short note.

@@ -30,7 +30,7 @@ os.environ.update(POLYSTRATA_UNIT="polystrata-test", POLYSTRATA_DIR=str(ROOT), X
 sys.path.insert(0, str(HERE))
 
 from PyQt6.QtCore import QPoint, QPointF, Qt  # noqa: E402
-from PyQt6.QtGui import QContextMenuEvent, QWheelEvent  # noqa: E402
+from PyQt6.QtGui import QContextMenuEvent, QImage, QWheelEvent  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -63,7 +63,7 @@ class ImageRecipes(unittest.TestCase):
                 self.assertIn("Turn it green", graph["text"]["inputs"].values())
                 seen = set()
 
-                def visit(name):
+                def visit(name, seen=seen, graph=graph):
                     if name not in seen:
                         seen.add(name)
                         for value in graph[name]["inputs"].values():
@@ -88,6 +88,31 @@ class ImageRecipes(unittest.TestCase):
             (folder / name).parent.mkdir(parents=True)
             (folder / name).touch()
         self.assertEqual(install.missing("ming"), [clip])
+
+    def test_only_share_an_offline_loopback_engine_from_the_configured_install(self):
+        engine = images.Engine()
+        install = images.Installation(ROOT, ROOT, ROOT)
+        args = [str(ROOT / "main.py"), "--listen", "127.0.0.1", "--offline"]
+        with mock.patch.object(engine, "request", return_value={"system": {"argv": args}}):
+            engine.start(install, None, 8188)
+            self.assertTrue(engine.shared)
+            for index, value in ((0, "another.py"), (2, "0.0.0.0"), (3, "--other")):
+                original = args[index]
+                args[index] = value
+                with self.assertRaises(RuntimeError):
+                    engine.start(install, None, 8188)
+                args[index] = original
+
+    def test_cancel_only_the_submitted_job(self):
+        engine = images.Engine()
+        engine.shared = True
+        engine.client = "studio"
+        engine.request = mock.Mock(side_effect=[{"prompt_id": "mine"}, {"cancelled": True}])
+        cancelled = mock.Mock()
+        cancelled.wait.return_value = True
+        with self.assertRaises(InterruptedError):
+            engine.render("flux", "A boat", 1024, 1024, 10, None, cancelled)
+        engine.request.assert_called_with("/api/jobs/mine/cancel", {})
 
 
 class ConnectionsTest(unittest.TestCase):
@@ -258,6 +283,75 @@ class StudioTest(unittest.TestCase):
     def running(self):
         self.w.poll = lambda: None                      # keep the server state set here
         self.w.srv = {"source": "app", "loaded": self.w.selected()[0], "label": "test"}
+
+    def image_page(self):
+        page = self.w.images
+        page.store = SANDBOX / self._testMethodName
+        page.install = images.Installation(page.store, page.store / "python", page.store)
+        page.store.mkdir()
+        (page.store / "main.py").touch()
+        page.install.python.touch()
+        for model in images.MODELS.values():
+            for name in model.files():
+                path = page.store / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+        self.w.nav[-1].click()
+        page.reset()
+        return page
+
+    def test_images_create_edit_and_compare_exclude_restricted_model(self):
+        p = self.image_page()
+        self.assertIs(self.w.pages.currentWidget(), p)
+        self.assertEqual(p.selected(), ["flux"])
+        self.assertFalse(p.go.isEnabled())
+        self.assertFalse(p.models["edit"].isEnabled())
+        p.prompt.setPlainText("Paint the boat green")
+        p.attach(QImage(160, 100, QImage.Format.Format_RGB32))
+        p.all.click()
+        self.assertEqual(set(p.selected()), images.MODELS.keys() - {"minimax"})
+        self.assertEqual(p.match.text(), "Match  ·  1280 × 800")
+        p.seed.setText("1234")
+        p.snapshot("Boat")
+        p.new.click()
+        p.restore(p.history.item(0))
+        self.assertEqual(p.seed.text(), "1234")
+        self.assertEqual(p.prompt.toPlainText(), "Paint the boat green")
+        self.assertEqual(p.source.width(), 160)
+        self.assertTrue(p.models["edit"].isChecked())
+        p.remove.click()
+        self.assertNotIn("edit", p.selected())
+        self.assertTrue(p.source.isNull())
+
+    def test_images_keep_partial_results_and_share_one_seed(self):
+        p = self.image_page()
+        p.prompt.setPlainText("Sailboat")
+        p.models["fibo"].click()
+        p.seed.setText("51")
+        self.w.srv = {"source": "app", "health": {"loaded": False}, "label": "idle"}
+        p.stream = mock.Mock()
+        p.engine = mock.Mock(process=None, shared=True)
+        p.engine.start.return_value = None
+        image = p.store / "result.png"
+        self.assertTrue(QImage(8, 8, QImage.Format.Format_RGB32).save(str(image)))
+        p.engine.render.side_effect = [(image.read_bytes(), 3.2), RuntimeError("Not enough memory")]
+
+        def sync(fn, done):
+            try:
+                value = fn()
+            except RuntimeError as err:
+                value = err
+            done(value)
+        p.background.run = sync
+        p.go.click()
+        self.assertFalse(p.active)
+        self.assertEqual([call.args[:5] for call in p.engine.render.call_args_list],
+                         [(key, "Sailboat", 1024, 1024, 51) for key in ("flux", "fibo")])
+        self.assertIn("Fibo 2.0 Dev: Not enough memory", p.message.text())
+        self.assertTrue((p.current / "flux.png").exists())
+        p.reset()
+        p.restore(p.history.item(0))
+        self.assertEqual(list(p.pictures), ["flux"])
 
     def record_benchmark(self, name):
         self.running()

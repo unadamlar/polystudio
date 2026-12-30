@@ -39,6 +39,7 @@ import usage  # noqa: E402
 from model_files import QUANT_IN_NAME, SHARD, by_flag, model_key, model_path, shards  # noqa: E402
 from benchmark import Benchmarks  # noqa: E402
 from chat import Chat  # noqa: E402
+from image_page import Images  # noqa: E402
 from connections import Connections  # noqa: E402
 from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING  # noqa: E402
 from installer import (DFLASH, NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, Readme, SetupRun, Welcome,  # noqa: E402
@@ -1096,7 +1097,7 @@ class Manager(QWidget):
         brand.addWidget(QLabel('Poly<span style="font-weight:400">Studio</span>', objectName="brand"), 1)
         self.nav = []                                   # the pages, always reachable from the sidebar
         pages = (("library", "My models"), ("download", "Download models"), ("benchmark", "Benchmarks"),
-                 ("runtime", "Runtimes"))
+                 ("runtime", "Runtimes"), ("images", "Images"))
         for i, (symbol, text) in enumerate(pages):
             b = QPushButton(icon(symbol), "  " + text, objectName="nav",
                             checkable=True, autoExclusive=True, checked=i == 0,
@@ -1113,7 +1114,12 @@ class Manager(QWidget):
         library.addWidget(self.remove_btn)
         ram_lay, self.ram_bar, self.ram_val = bar_row("RAM")
         vram_lay, self.vram_bar, self.vram_val = bar_row("VRAM")
-        side, side_lay = pane("sidebar", *self.nav, library, self.models, self.flush_btn, rule(), ram_lay, vram_lay,
+        self.images = Images(self)
+        self.images.sidebar.hide()
+        self.library, local = pane("sidebarModels", library, self.models, self.flush_btn)
+        local.setContentsMargins(0, 0, 0, 0)
+        local.setSpacing(5)
+        side, side_lay = pane("sidebar", *self.nav, self.library, self.images.sidebar, rule(), ram_lay, vram_lay,
                              rule(), self.studio_btn)
         side_lay.setContentsMargins(12, 18, 12, 18)
         side_lay.setSpacing(5)
@@ -1125,6 +1131,13 @@ class Manager(QWidget):
         self.header = header = QHBoxLayout(top)
         header.setSpacing(10)
         header.addWidget(self.brand)
+        self.server_controls = QWidget()
+        header.addWidget(self.server_controls, 1)
+        header.addWidget(self.images.toolbar, 1)
+        self.images.toolbar.hide()
+        header = QHBoxLayout(self.server_controls)
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(10)
         self.chip = QLabel(objectName="chip", accessibleName="Server state")
         self.chip.setFixedSize(8, 8)
         header.addWidget(self.chip)
@@ -1367,6 +1380,7 @@ class Manager(QWidget):
         self.benchmarks.host = self
         self.pages.addWidget(pane("center", self.benchmarks)[0])
         self.pages.addWidget(self.runtime_page())
+        self.pages.addWidget(self.images)
         try:
             from PyQt6.QtWebEngineWidgets import QWebEngineView
         except ImportError:
@@ -1572,7 +1586,7 @@ class Manager(QWidget):
 
     def busy(self):
         """Work that holds Studio: an update or import, a compile, a benchmark or saving the chat cache."""
-        return (self.launching is not None or self.flushing or self.proc is not None or self.pictures_run.running() or self.draft_run.running()
+        return (self.images.active or self.launching is not None or self.flushing or self.proc is not None or self.pictures_run.running() or self.draft_run.running()
                 or self.llama_run.running() or self.strata_run.running() or self.studio_run.running() or self.benchmarks.active())
 
     def downloading(self):
@@ -1809,6 +1823,11 @@ class Manager(QWidget):
         self.refresh_models()
 
     def page_changed(self, i):
+        images = self.pages.currentWidget() is self.images
+        self.server_controls.setVisible(not images)
+        self.library.setVisible(not images)
+        self.images.toolbar.setVisible(images)
+        self.images.sidebar.setVisible(images)
         self.update_buttons()
         self.stop_btn.setText("Stop model" if self.pages.currentWidget() is self.chat_view else "Stop")
         self.back_btn.setVisible(self.pages.currentWidget() is self.chat_view)
@@ -2410,6 +2429,10 @@ class Manager(QWidget):
         return context_limit(c), ""
 
     def start(self, *, path=None, saved=False):
+        if self.images.active:
+            return False
+        if self.images.engine.process:
+            self.images.release()
         p, c = self.by_name(path.name) if path else self.selected()
         if not c or problems(c) or self.launching:
             return
@@ -3755,6 +3778,16 @@ class Manager(QWidget):
         return True
 
     def closeEvent(self, e):
+        if self.images.active:
+            e.ignore()
+            self.pages.setCurrentWidget(self.images)
+            if QMessageBox.question(self, "Images", "Cancel image generation and close Studio?") == QMessageBox.StandardButton.Yes:
+                if self.images.active:
+                    self.images.cancel()
+                    self.images.finished.connect(self.close, Qt.ConnectionType.SingleShotConnection)
+                else:
+                    QTimer.singleShot(0, self.close)
+            return
         if self.launching:
             e.ignore()
             if self.launching.cancelled or QMessageBox.question(
@@ -3798,12 +3831,14 @@ class Manager(QWidget):
                 e.ignore()
                 return
         self.close_chat()
+        self.images.release()
         e.accept()
 
 
 def open_manager(previous=None):
     QApplication.instance().manager = w = Manager(previous.benchmarks if previous else None)
     if previous:
+        previous.images.release()
         previous.close_chat()
         w.restoreGeometry(previous.saveGeometry())
         previous.hide()
