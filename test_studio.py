@@ -43,6 +43,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 import connections as C  # noqa: E402
+import image_engine as images  # noqa: E402
 import installer as I  # noqa: E402
 import llamacpp  # noqa: E402
 import manager as M  # noqa: E402
@@ -50,6 +51,43 @@ import manager as M  # noqa: E402
 assert M.UNIT == "polystrata-test" and M.ROOT == ROOT
 Yes, No, Save = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No, QMessageBox.StandardButton.Save
 real_run = subprocess.run
+
+
+class ImageRecipes(unittest.TestCase):
+    def test_reference_and_prompt_reach_every_sampler(self):
+        for key in images.MODELS:
+            with self.subTest(key=key):
+                graph = images.workflow(key, "Turn it green", 1280, 800, 42, "input.png")
+                sample = graph["sample"]["inputs"]
+                self.assertEqual(sample.get("seed", sample.get("noise_seed")), 42)
+                self.assertIn("Turn it green", graph["text"]["inputs"].values())
+                seen = set()
+
+                def visit(name):
+                    if name not in seen:
+                        seen.add(name)
+                        for value in graph[name]["inputs"].values():
+                            if isinstance(value, list):
+                                visit(value[0])
+
+                visit("save")
+                self.assertTrue({"model", "clip", "vae", "text", "sample", "source"} <= seen)
+                self.assertEqual(graph["source"]["inputs"]["image"], "input.png")
+
+    def test_text_only_does_not_send_a_dummy_reference(self):
+        for key in images.MODELS.keys() - {"edit"}:
+            self.assertNotIn("source", images.workflow(key, "A boat", 1024, 1024, 0))
+        with self.assertRaises(ValueError):
+            images.workflow("edit", "A boat", 1024, 1024, 0)
+
+    def test_model_requires_its_exact_local_encoder_and_decoder(self):
+        folder = SANDBOX / "image-files"
+        install = images.Installation(folder, folder, folder)
+        net, clip, vae = images.MODELS["ming"].files()
+        for name in (net, vae):
+            (folder / name).parent.mkdir(parents=True)
+            (folder / name).touch()
+        self.assertEqual(install.missing("ming"), [clip])
 
 
 class ConnectionsTest(unittest.TestCase):
