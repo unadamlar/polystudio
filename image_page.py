@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -52,6 +53,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -72,6 +74,40 @@ def image_size(image):
         raise ValueError("Choose an image between 1:4 and 4:1.")
     scale = math.sqrt(ratio)
     return round(32 * scale) * 32, round(32 / scale) * 32
+
+
+def engine_size(width, height):
+    return ((width + 31) // 32 * 32, (height + 31) // 32 * 32)
+
+
+def trim(image, width, height):
+    return image.copy((image.width() - width) // 2, (image.height() - height) // 2, width, height)
+
+
+def framed(source, width, height):
+    # Keep the requested crop centered inside the engine's 32-pixel grid.
+    w, h = engine_size(width, height)
+    image = QImage(w, h, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.white)
+    scale = max(width / source.width(), height / source.height())
+    rect = QRectF(0, 0, source.width() * scale, source.height() * scale)
+    rect.moveCenter(QPointF((w - width) // 2 + width / 2, (h - height) // 2 + height / 2))
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    painter.drawImage(rect, source)
+    painter.end()
+    return image
+
+
+def defaults():
+    return {key: {"steps": model.steps, "cfg": model.cfg} for key, model in MODELS.items()}
+
+
+def spin(name, low, high, step=1):
+    field = QSpinBox(objectName="imageSetting", accessibleName=name, keyboardTracking=False)
+    field.setRange(low, high)
+    field.setSingleStep(step)
+    return field
 
 
 def row(*widgets):
@@ -272,7 +308,7 @@ class Images(QSplitter):
         self.controls = QWidget()
         form = QVBoxLayout(self.controls)
         form.setContentsMargins(20, 15, 20, 12)
-        form.setSpacing(10)
+        form.setSpacing(7)
         self.title = QLabel("Create an image", objectName="modelTitle")
         self.save = button("Save setup…", self.save_setup, "linkbtn")
         form.addLayout(row(self.title, None, self.save))
@@ -284,31 +320,49 @@ class Images(QSplitter):
         self.add = button("Add image…", self.choose)
         self.remove = button("Remove", lambda: self.attach(QImage(), clear=True), "linkbtn")
         self.hint = QLabel("or drop / paste", objectName="muted")
-        form.addLayout(row(self.thumb, self.add, self.hint, None, self.remove))
-        self.shape = QComboBox(accessibleName="Image size")
+        self.preview = button("Preview crop", lambda: self.inspect(None, preview=True), "linkbtn")
+        self.preview.hide()
+        form.addLayout(row(self.thumb, self.add, self.hint, None, self.preview, self.remove))
+        self.shape = QComboBox(objectName="canvasPreset", accessibleName="Canvas preset")
         self.shape.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        for name, (w, h) in SIZES.items():
-            self.shape.addItem(f"{w} × {h}", (w, h))
-            self.shape.setItemData(self.shape.count() - 1, name, Qt.ItemDataRole.ToolTipRole)
-        self.match = QLabel(objectName="muted")
+        self.shape.activated.connect(self.preset)
+        self.wide = spin("Width in pixels", 256, 2048, 32)
+        self.high = spin("Height in pixels", 256, 2048, 32)
+        for field in (self.wide, self.high):
+            field.setFixedWidth(field.fontMetrics().horizontalAdvance("0000") + 43)
+            field.setToolTip(f"{field.accessibleName()} (256–2048)")
+            field.valueChanged.connect(self.custom_size)
+        sizes = row(QLabel("Canvas", objectName="caption"), self.shape, self.wide, QLabel("×"), self.high)
+        sizes.setSpacing(4)
+        sizes.setStretch(1, 1)
+        form.addLayout(sizes)
+        self.runs = spin("Runs per model", 1, 12)
+        self.runs.setFixedWidth(self.runs.fontMetrics().horizontalAdvance("00") + 43)
+        self.runs.setToolTip("Make this many variations with each model. Each run adds one to the seed.")
+        self.runs.valueChanged.connect(self.update_action)
         self.seed = QLineEdit(placeholderText="Random", accessibleName="Seed", clearButtonEnabled=True)
         self.seed.setValidator(QIntValidator(0, 2147483647, self.seed))
         self.seed.setMaximumWidth(115)
-        self.seed.setToolTip("All selected models use the same seed. Clear for a new one each run.")
-        sizes = row(self.shape, self.match, QLabel("Seed", objectName="caption"), self.seed)
-        sizes.setStretch(0, 1)
-        sizes.setStretch(1, 1)
-        form.addLayout(sizes)
+        self.seed.setToolTip("Starting number for repeatable variations. Clear for a random start.")
+        form.addLayout(row(QLabel("Runs per model", objectName="caption"), self.runs, None,
+                           QLabel("Seed", objectName="caption"), self.seed))
         form.addWidget(QFrame(objectName="rule"))
         self.all = button("Select all", self.select_all, "linkbtn")
-        self.browse = button("Browse & download…", lambda: self.catalog())
+        self.browse = button("Browse && download…", lambda: self.catalog())
         form.addLayout(row(QLabel("Models", objectName="blanktitle"), None, self.browse, self.all))
         self.models = {}
-        for key, model in MODELS.items():
+        self.tuners = {}
+        models = QGridLayout()
+        models.setVerticalSpacing(1)
+        form.addLayout(models)
+        for i, (key, model) in enumerate(MODELS.items()):
             check = QCheckBox(model.name)
             self.models[key] = check
             check.toggled.connect(self.update_action)
-            form.addWidget(check)
+            self.tuners[key] = button("", lambda _, k=key: self.tune(k), "linkbtn")
+            models.addWidget(check, i, 0)
+            models.addWidget(self.tuners[key], i, 1)
+        models.setColumnStretch(0, 1)
         self.prompt.textChanged.connect(self.update_action)
         self.seed.textChanged.connect(self.update_action)
         scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
@@ -333,7 +387,7 @@ class Images(QSplitter):
         actions = row(self.go, self.stop)
         actions.setContentsMargins(20, 0, 20, 0)
         form_box.addLayout(actions)
-        panel.setMinimumWidth(356)
+        panel.setMinimumWidth(376)
         self.addWidget(panel)
         self.gallery = QWidget()
         self.grid = QGridLayout(self.gallery)
@@ -352,6 +406,7 @@ class Images(QSplitter):
         self.addWidget(output)
         self.setStretchFactor(1, 1)
         self.setSizes([380, 780])
+        self.splitterMoved.connect(self.arrange)
         self.setAcceptDrops(True)
         for keys in ("Ctrl+Return", "Ctrl+Enter"):
             QShortcut(keys, self, context=Qt.ShortcutContext.WidgetWithChildrenShortcut, activated=self.go.click)
@@ -451,9 +506,18 @@ class Images(QSplitter):
             model = MODELS[key]
             missing = self.install.missing(key)
             needs_image = key == "edit" and self.source.isNull()
-            note = "Missing files" if missing else "Add image" if needs_image else "Licence" if key == "minimax" else ""
-            box.setText(model.name + ("   ·   " + note if note else ""))
-            box.setToolTip("\n".join(["Missing files:" if missing else f"{model.steps} steps  ·  CFG {model.cfg}",
+            settings = self.tuning[key]
+            steps, cfg = settings["steps"], settings["cfg"]
+            box.setText(model.name + ("  ·  Licence" if key == "minimax" else ""))
+            action = ("Setup…" if problem else "Details…" if missing and key == "minimax" else
+                      "Download…" if missing else "Add image…" if needs_image else
+                      f"{steps} step{'s' if steps != 1 else ''}…")
+            self.tuners[key].setText(action)
+            self.tuners[key].setVisible(not problem)
+            self.tuners[key].setAccessibleName(f"{model.name}: {action}")
+            self.tuners[key].setToolTip(f"Tune steps and prompt guidance ({cfg:g})" if not (problem or missing or needs_image)
+                                        else action)
+            box.setToolTip("\n".join(["Missing files:" if missing else f"{steps} steps  ·  Guidance {cfg:g}",
                                       *(missing or model.files())]))
             box.setEnabled(not (problem or missing or needs_image))
             if not box.isEnabled():
@@ -466,6 +530,48 @@ class Images(QSplitter):
         if not self.engine.process:
             self.state.setText("Setup needed" if problem else self.ready_text())
         self.update_action()
+
+    def tune(self, key):
+        if self.install.problem():
+            return self.configure()
+        if self.install.missing(key):
+            return self.catalog(key)
+        if key == "edit" and self.source.isNull():
+            self.choose()
+            if not self.source.isNull():
+                self.models[key].setChecked(True)
+            return
+        model = MODELS[key]
+        dialog = QDialog(self, windowTitle="Generation settings")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(model.name, objectName="modelTitle"))
+        steps = spin("Steps", 1, 100)
+        steps.setValue(self.tuning[key]["steps"])
+        steps.setEnabled(key != "turbo")
+        layout.addLayout(row(QLabel("Steps", objectName="blanktitle"), None, steps))
+        layout.addWidget(QLabel("Each step refines the image. More steps take longer and may not improve it."
+                                + (" This model has a fixed eight-step schedule." if key == "turbo" else ""),
+                                wordWrap=True, objectName="muted"))
+        cfg = QDoubleSpinBox(objectName="imageSetting", accessibleName="Prompt guidance", decimals=1, singleStep=.5)
+        cfg.setRange(1, 20)
+        cfg.setValue(self.tuning[key]["cfg"])
+        layout.addLayout(row(QLabel("Prompt guidance (CFG)", objectName="blanktitle"), None, cfg))
+        layout.addWidget(QLabel("Higher values push harder toward the prompt. They can slow rendering or distort the image. "
+                                "Start with the model default.", wordWrap=True, objectName="muted"))
+        layout.addStretch()
+
+        def reset():
+            steps.setValue(model.steps)
+            cfg.setValue(model.cfg)
+
+        apply = button("Apply", dialog.accept, "primary")
+        apply.setDefault(True)
+        layout.addLayout(row(button("Reset to defaults", reset), None, button("Cancel", dialog.reject), apply))
+        dialog.resize(430, 280)
+        if dialog.exec():
+            self.tuning[key] = {"steps": steps.value(), "cfg": cfg.value()}
+            self.refresh_models()
+        dialog.deleteLater()
 
     def selected(self):
         return [key for key, box in self.models.items() if box.isChecked()]
@@ -480,29 +586,36 @@ class Images(QSplitter):
         if self.active:
             return
         n = len(self.selected())
+        count = n * self.runs.value()
+        w, h = self.dimensions()
         text = bool(self.prompt.toPlainText().strip())
         available = [box for key, box in self.models.items() if key != "minimax" and box.isEnabled()]
         self.all.setText("Clear" if available and all(box.isChecked() for box in available) else "Select all")
         self.all.setEnabled(bool(available))
-        self.go.setText(f"Generate {n} images" if n > 1 else "Generate")
+        self.go.setText(f"Generate {count} images" if count > 1 else "Generate")
         valid = not self.seed.text() or (self.seed.text().isdecimal() and self.seed.hasAcceptableInput())
-        self.go.setEnabled(bool(n and text and valid))
-        self.save.setEnabled(text and valid)
+        ratio = .25 <= w / h <= 4
+        self.go.setEnabled(bool(n and text and valid and ratio))
+        self.save.setEnabled(text and valid and ratio)
         self.message.setToolTip("")
         self.message.setText("Use a seed from 0 to 2147483647." if not valid else
-                             "One per model, same seed and size." if n > 1 else
+                             "Choose a canvas between 1:4 and 4:1." if not ratio else
                              "Choose Image setup to connect ComfyUI." if not n and self.install.problem() else
                              "Browse & download an image model." if not available and not n else
-                             "Choose at least one model." if not n else "")
+                             "Choose at least one model." if not n else
+                             "Large canvas. Rendering may need more GPU memory." if w * h > 1_600_000 else
+                             "Each run adds 1 to the seed, shared across models." if self.runs.value() > 1 else
+                             "One per model, same seed and size." if n > 1 else "")
         self.message.setVisible(bool(self.message.text()))
 
     def reset(self):
+        self.tuning = defaults()
         self.current = None
         self.setup_name = ""
         self.history.setCurrentRow(-1)
         self.prompt.clear()
         self.seed.clear()
-        self.shape.setCurrentIndex(0)
+        self.runs.setValue(1)
         for box in self.models.values():
             box.setChecked(False)
         self.attach(QImage(), clear=True)
@@ -522,6 +635,32 @@ class Images(QSplitter):
         self.prompt.insertFromMimeData(event.mimeData())
         event.acceptProposedAction()
 
+    def dimensions(self):
+        return self.wide.value(), self.high.value()
+
+    def preset(self, index):
+        size = self.shape.itemData(index)
+        if size:
+            self.set_size(*size)
+        else:
+            self.wide.setFocus()
+            self.wide.selectAll()
+
+    def set_size(self, width, height):
+        for field, value in ((self.wide, width), (self.high, height)):
+            field.blockSignals(True)
+            field.setValue(value)
+            field.blockSignals(False)
+        self.custom_size()
+
+    def custom_size(self):
+        size = self.dimensions()
+        index = next((i for i in range(self.shape.count()) if self.shape.itemData(i) == size), self.shape.count() - 1)
+        self.shape.setCurrentIndex(index)
+        self.update_action()
+        if not self.source.isNull() and not self.pictures:
+            self.display()
+
     def attach(self, image, clear=False):
         if self.active:
             return
@@ -533,21 +672,32 @@ class Images(QSplitter):
             except ValueError as error:
                 QMessageBox.warning(self, "Add image", str(error))
                 return
-            self.match.setText(f"Match  ·  {w} × {h}")
             self.thumb.setPixmap(QPixmap.fromImage(image.scaled(78, 52, Qt.AspectRatioMode.KeepAspectRatio,
                                                                Qt.TransformationMode.SmoothTransformation)))
+            self.thumb.setToolTip(f"Original: {image.width()} × {image.height()}")
         self.current = None
         self.setup_name = ""
+        self.preview.hide()
+        self.pictures = {}
         self.source = image
         self.add.setText("Add image…" if clear else "Replace…")
         self.title.setText("Create an image" if clear else "Edit an image")
         self.prompt.setPlaceholderText("Describe the image you want…" if clear else "What should change? What should stay the same?")
-        for widget in (self.thumb, self.remove, self.match):
+        for widget in (self.thumb, self.remove):
             widget.setVisible(not clear)
-        self.shape.setVisible(clear)
+        self.shape.clear()
+        if not clear:
+            self.shape.addItem("Auto", (w, h))
+            if min(image.width(), image.height()) >= 256 and max(image.width(), image.height()) <= 2048:
+                self.shape.addItem("Original", (image.width(), image.height()))
+        for name, size in SIZES.items():
+            self.shape.addItem(name, size)
+        self.shape.addItem("Custom")
+        self.preset(0)
         self.hint.setVisible(clear)
         self.refresh_models()
-        self.display()
+        if clear:
+            self.display()
 
     def open_folder(self):
         path = self.current or self.store
@@ -567,7 +717,7 @@ class Images(QSplitter):
                 label = "Saved setup" if info.get("name") else info["date"]
                 if info.get("results"):
                     keys = list(info["results"])
-                    label += "  ·  " + (f"{len(keys)} images" if len(keys) > 1 else MODELS[keys[0]].name)
+                    label += "  ·  " + (f"{len(keys)} images" if len(keys) > 1 else MODELS[keys[0].partition("-")[0]].name)
                 item = QListWidgetItem(name[:75] + "\n" + label)
                 item.setData(Qt.ItemDataRole.UserRole, path)
                 item.setToolTip(name[:500])
@@ -588,13 +738,22 @@ class Images(QSplitter):
             source = read_image(path.parent / "input.png") if info["edit"] else QImage()
             if info["edit"] and source.isNull():
                 raise ValueError("The original image is missing.")
+            self.tuning = defaults()
+            for key, values in info.get("tuning", {}).items():
+                if key in MODELS:
+                    self.tuning[key] = {"steps": int(values["steps"]), "cfg": float(values["cfg"])}
             self.attach(source, clear=not info["edit"])
             self.prompt.setPlainText(info["prompt"])
             self.seed.setText(str(info["seed"]))
-            self.shape.setCurrentIndex(info["shape"] if info["shape"] in range(self.shape.count()) else 0)
+            self.runs.setValue(info.get("runs", 1))
+            if "size" in info:
+                self.set_size(*info["size"])
+            elif not info["edit"]:
+                self.preset(info.get("shape", 0))
             for key, box in self.models.items():
                 box.setChecked(box.isEnabled() and key in info["models"] and key != "minimax")
             self.current = path.parent
+            self.info = info
             self.setup_name = info.get("name") or info.get("setup", "")
             self.display(info.get("results", {}))
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
@@ -611,7 +770,8 @@ class Images(QSplitter):
         seed = self.seed.text() or ("" if name else secrets.randbelow(2**31))
         info = {"name": name, "setup": self.setup_name, "date": now.strftime("%d %b  %H:%M"),
                 "prompt": self.prompt.toPlainText(), "models": self.selected(),
-                    "shape": self.shape.currentIndex(), "seed": seed, "edit": not self.source.isNull(), "results": {}}
+                "size": self.dimensions(), "runs": self.runs.value(), "tuning": self.tuning.copy(),
+                "seed": seed, "edit": not self.source.isNull(), "results": {}}
         try:
             folder.mkdir(parents=True)
             if info["edit"] and not self.source.save(str(folder / "input.png")):
@@ -623,38 +783,77 @@ class Images(QSplitter):
         self.load_history()
         return folder, info
 
+    def result_title(self, name):
+        key, _, run = name.partition("-")
+        title = MODELS[key].name
+        if self.info.get("runs", 1) > 1:
+            title += f"  ·  Run {run or 1}"
+        return title
+
+    def result_details(self, name):
+        key = name.partition("-")[0]
+        result = self.info["results"][name]
+        seed = result["seed"] if isinstance(result, dict) else self.info["seed"]
+        settings = self.info.get("tuning", {}).get(key, defaults()[key])
+        return f"Seed {seed}  ·  {settings['steps']} steps  ·  Guidance {settings['cfg']:g}"
+
+    def add_result(self, name, result, image):
+        view = QWidget()
+        col = QVBoxLayout(view)
+        col.setContentsMargins(0, 0, 0, 0)
+        seconds = result["seconds"] if isinstance(result, dict) else result
+        title = self.result_title(name)
+        view.setToolTip(self.result_details(name))
+        col.addLayout(row(QLabel(title, objectName="runtimeHeading"), None, QLabel(f"{seconds:.1f} s", objectName="muted")))
+        if image.isNull():
+            col.addWidget(QLabel("Image missing", objectName="muted"))
+        else:
+            self.pictures[name] = self.current / f"{name}.png"
+            if max(image.width(), image.height()) > 960:
+                image = image.scaled(960, 960, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            pic = Picture(image)
+            pic.setMinimumHeight(150)
+            pic.setAccessibleName("View " + title)
+            pic.clicked.connect(lambda: self.inspect(name))
+            col.addWidget(pic, 1)
+        self.tiles.append(view)
+        self.preview.setVisible(not self.source.isNull())
+        self.grid.addWidget(view, (len(self.tiles) - 1) // self.columns, (len(self.tiles) - 1) % self.columns)
+        self.guide.setText("Click a result to compare, copy or edit it.")
+        self.guide.show()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self, "tiles", None):
+            self.arrange()
+
+    def arrange(self):
+        columns = 2 if self.results.width() >= 610 else 1
+        if columns != self.columns:
+            self.columns = columns
+            for i, tile in enumerate(self.tiles):
+                self.grid.addWidget(tile, i // columns, i % columns)
+
     def display(self, results=None):
         while self.grid.count():
             self.grid.takeAt(0).widget().deleteLater()
         self.pictures = {}
+        self.tiles = []
+        self.columns = 2 if self.results.width() >= 610 else 1
         self.guide.setVisible(bool(results))
         if results:
-            self.guide.setText("Click a result to compare, copy or edit it.")
-            keys = [k for k in results if k in MODELS]
-            for i, key in enumerate(keys):
-                view = QWidget()
-                col = QVBoxLayout(view)
-                col.setContentsMargins(0, 0, 0, 0)
-                seconds = results[key]
-                col.addLayout(row(QLabel(MODELS[key].name, objectName="runtimeHeading", toolTip=self.models[key].toolTip()), None,
-                                  QLabel(f"{seconds:.1f} s", objectName="muted")))
-                image = read_image(self.current / f"{key}.png")
-                if image.isNull():
-                    col.addWidget(QLabel("Image missing", objectName="muted"))
-                else:
-                    self.pictures[key] = image
-                    pic = Picture(image)
-                    pic.setMinimumHeight(150)
-                    pic.setAccessibleName("View " + MODELS[key].name)
-                    pic.clicked.connect(lambda _, k=key: self.inspect(k))
-                    col.addWidget(pic, 1)
-                self.grid.addWidget(view, i // 2, i % 2)
+            for name, result in results.items():
+                key, _, run = name.partition("-")
+                if key in MODELS and (not run or run.isdecimal()):
+                    self.add_result(name, result, read_image(self.current / f"{name}.png"))
         elif not self.source.isNull():
-            pic = Picture(self.source)
+            w, h = self.dimensions()
+            pic = Picture(trim(framed(self.source, w, h), w, h))
             pic.setAccessibleName("View original")
             pic.clicked.connect(lambda: self.inspect(None))
             self.grid.addWidget(pic, 0, 0)
-            self.guide.setText("Original")
+            cropped = self.source.width() * h != self.source.height() * w
+            self.guide.setText(f"{'Center crop' if cropped else 'Preview'}  ·  {w} × {h}  ·  Click for original")
             self.guide.show()
         else:
             empty = QWidget()
@@ -668,18 +867,25 @@ class Images(QSplitter):
                 col.addWidget(button("Image setup…", self.configure, "primary"))
             elif not any(box.isEnabled() for key, box in self.models.items() if key != "minimax"):
                 col.addWidget(QLabel("Choose an image model", objectName="blanktitle"))
-                col.addWidget(button("Browse & download…", lambda: self.catalog(), "primary"))
+                col.addWidget(button("Browse && download…", lambda: self.catalog(), "primary"))
             else:
                 col.addWidget(QLabel("Drop an image here to edit", objectName="blanktitle"))
                 col.addWidget(QLabel("Or type a prompt to start from scratch.", objectName="muted"))
                 col.addWidget(button("Choose image…", self.choose))
             self.grid.addWidget(empty, 0, 0)
 
-    def inspect(self, key):
+    def inspect(self, key, preview=False):
         dialog = QDialog(self, windowTitle="View image")
         layout = QVBoxLayout(dialog)
-        keys = list(self.pictures) or [None]
-        canvas = Comparison(self.source)
+        keys = list(self.pictures) if key else [None]
+        source = self.source
+        if preview:
+            size = self.dimensions()
+            source = trim(framed(source, *size), *size)
+        elif key and not source.isNull() and "size" in self.info:
+            size = self.info["size"]
+            source = trim(framed(source, *size), *size)
+        canvas = Comparison(source)
         title = QLabel(objectName="blanktitle")
         original_title = QLabel("Original", objectName="blanktitle")
         meta = QLabel(objectName="muted")
@@ -701,15 +907,28 @@ class Images(QSplitter):
         def show(index):
             nonlocal key
             key = keys[index % len(keys)]
-            title.setText(MODELS[key].name if key else "Original")
-            canvas.image = self.pictures.get(key, self.source)
+            title.setText(self.result_title(key) if key else "Canvas preview" if preview else "Original")
+            image = read_image(self.pictures[key]) if key else source
+            if image.isNull():
+                dialog.reject()
+                QMessageBox.warning(self, "View image", "The image is missing or unreadable.")
+                return False
+            canvas.image = image
             canvas.update()
-            meta.setText(f"{canvas.image.width()} × {canvas.image.height()}")
+            meta.setText(f"{image.width()} × {image.height()}")
+            if key:
+                details.setText(self.result_details(key))
+            return True
 
+        details = QLabel(objectName="muted", alignment=Qt.AlignmentFlag.AlignCenter)
+        details.setVisible(bool(key))
+        layout.addWidget(details)
         if compare:
             mode.currentTextChanged.connect(change_mode)
             change_mode(mode.currentText())
-        show(keys.index(key))
+        if not show(keys.index(key)):
+            dialog.deleteLater()
+            return
         actions = row(mode, button("−", lambda: canvas.magnify(.8)), button("Fit", lambda: canvas.magnify(0)),
                       button("+", lambda: canvas.magnify(1.25)), None)
         if len(keys) > 1:
@@ -741,16 +960,23 @@ class Images(QSplitter):
         dialog.deleteLater()
 
     def generate(self):
+        for field in (self.wide, self.high, self.runs):
+            field.interpretText()
         if self.active or not self.go.isEnabled():
             return
         srv = self.host.srv
         if self.host.busy() or (srv.get("source") and (srv.get("health") or {}).get("loaded") is not False):
             QMessageBox.information(self, "Images", "Finish the current task and stop the chat model in My models first.")
             return
-        if self.install.problem() or any(self.install.missing(k) for k in self.selected()):
+        if self.install.problem():
             self.refresh_models()
             self.configure()
             return
+        for key in self.selected():
+            if self.install.missing(key):
+                self.refresh_models()
+                self.catalog(key)
+                return
         if "minimax" in self.selected() and QMessageBox.question(
                 self, "MiniMax H3 Image", "MiniMax restricts where you may use these weights. Check the model licence "
                 "for the location of this computer. Are you authorised to run it here?",
@@ -762,7 +988,7 @@ class Images(QSplitter):
             return
         self.current, self.info = saved
         self.state.setText("Starting local engine…")
-        self.queue = list(self.info["models"])
+        self.queue = [(key, run) for key in self.info["models"] for run in range(self.info["runs"])]
         self.errors = []
         self.idle.stop()
         self.cancelled.clear()
@@ -798,8 +1024,8 @@ class Images(QSplitter):
             return
         data = event["data"]
         if event["type"] == "progress":
-            self.stage = f"Rendering  ·  {data['value'] * 100 // max(data['max'], 1)}%"
             step, total = data["value"], data["max"]
+            self.stage = f"Step {step}/{total}  ·  {step * 100 // max(total, 1)}%"
             if step == 1:
                 self.first_step = time.monotonic()
             elif self.first_step and 1 < step < total:
@@ -827,49 +1053,65 @@ class Images(QSplitter):
                 self.stream = QWebSocket()
                 self.stream.textMessageReceived.connect(self.progress)
                 self.stream.open(QUrl(f"ws://127.0.0.1:{self.engine.port}/ws?clientId={self.engine.client}"))
-        key = self.queue.pop(0)
-        count = len(self.info["models"])
+        key, run = self.queue.pop(0)
+        name = f"{key}-{run + 1}" if run else key
+        seed = (int(self.info["seed"]) + run) % 2**31
+        count = len(self.info["models"]) * self.info["runs"]
         suffix = "  ·  Shared engine" if self.engine.shared else ""
-        self.state.setText(f"{count - len(self.queue)}/{count}  ·  {MODELS[key].name}{suffix}")
+        self.state.setText(f"{count - len(self.queue)}/{count}  ·  {self.result_title(name)}{suffix}")
         self.stage = "Waiting for engine" if self.engine.shared else "Preparing"
         self.first_step = None
         self.progress_bar.setRange(0, 0)
         self.started = time.monotonic()
         self.tick()
-        w, h = self.shape.currentData()
-        if self.info["edit"]:
-            w, h = image_size(self.source)
+        width, height = self.info["size"]
+        w, h = engine_size(width, height)
 
         def render():
             if self.info["edit"] and self.reference is None:
                 buffer = QBuffer()
                 buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-                scaled = self.source.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                scaled = framed(self.source, width, height)
                 if not scaled.save(buffer, "PNG"):
                     raise OSError("Couldn’t prepare the input image.")
                 self.reference = self.engine.upload(bytes(buffer.data()))
-            return self.engine.render(key, self.info["prompt"], w, h, int(self.info["seed"]), self.reference, self.cancelled)
+            return self.engine.render(key, self.info["prompt"], w, h, seed, self.reference, self.cancelled,
+                                      **self.info["tuning"][key])
 
         def done(result):
             if isinstance(result, RuntimeError) and (self.engine.shared or self.engine.process.poll() is None):
-                self.errors.append(f"{MODELS[key].name}: {result}")
+                self.errors.append(f"{self.result_title(name)}: {result}")
+                self.queue = [job for job in self.queue if job[0] != key]
             elif isinstance(result, Exception):
                 self.finish(result)
                 return
             else:
                 png, seconds = result
                 try:
-                    if QImage.fromData(png).isNull():
+                    image = QImage.fromData(png)
+                    if image.isNull():
                         raise OSError("ComfyUI returned an unreadable image.")
-                    (self.current / f"{key}.png").write_bytes(png)
-                    self.info["results"][key] = seconds
+                    if image.size() != QSize(w, h):
+                        raise OSError(f"Expected {w} × {h}, received {image.width()} × {image.height()}.")
+                    path = self.current / f"{name}.png"
+                    if (width, height) != (w, h):
+                        image = trim(image, width, height)
+                        if not image.save(str(path)):
+                            raise OSError("Couldn’t save the cropped image.")
+                    else:
+                        path.write_bytes(png)
+                    record = {"seconds": seconds, "seed": seed}
+                    self.info["results"][name] = record
                     tmp = self.current / "run.tmp"
                     tmp.write_text(json.dumps(self.info, indent=2), encoding="utf-8")
                     tmp.replace(self.current / "run.json")
                 except OSError as save_error:
                     self.finish(save_error)
                     return
-                self.display(self.info["results"])
+                if not self.tiles:
+                    while self.grid.count():
+                        self.grid.takeAt(0).widget().deleteLater()
+                self.add_result(name, record, image)
             self.next_model()
 
         self.background.run(render, done)
@@ -887,7 +1129,8 @@ class Images(QSplitter):
             self.display()
         self.update_action()
         count = len(self.info["results"])
-        message = f"Saved {count}  ·  Seed {self.info['seed']}" if count else ""
+        seed_label = "First seed" if self.info["runs"] > 1 else "Seed"
+        message = f"Saved {count}  ·  {seed_label} {self.info['seed']}" if count else ""
         if stopped and (not error or isinstance(error, InterruptedError)):
             message = f"Cancelled. {count} saved."
         elif error or self.errors:

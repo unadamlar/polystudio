@@ -29,9 +29,11 @@ Use **Stop** when you’re done. Closing the window can leave the model running.
 
 ## Create and edit images
 
-Open **Images**. On a new machine, choose **Image setup…** and point Studio at [ComfyUI](https://github.com/Comfy-Org/ComfyUI), its Python executable and your models folder. The setup window lists the exact files each model needs. Studio uses local weights and starts ComfyUI in the background. [Setup and supported models](docs/reference.md#local-images)
+Open **Images → Browse & download…** to explore supported models, see what’s installed and download missing files. On a new machine, first use **Image setup…** to point Studio at [ComfyUI](https://github.com/Comfy-Org/ComfyUI), its Python executable and a models folder. Studio starts ComfyUI in the background. [Setup and supported models](docs/reference.md#local-images)
 
-Type a prompt and choose **Generate**. To edit, drop an image into the page or paste one into the prompt box, then describe what should change. Select several models to try the same prompt, image, size and seed once on each. **Select all** skips MiniMax.
+Type a prompt and choose **Generate**. To edit, drop an image into the page or paste one into the prompt box, then describe what should change. Pick a **Canvas** preset or type the width and height in pixels. Check the crop in the preview.
+
+Select several models to compare them. **Runs per model** makes variations using the same sequence of seeds across models. Two models and three runs produce six images. **Select all** skips MiniMax. Click a model’s **steps** count to change how many times it refines the image, adjust prompt guidance or reset its defaults.
 
 Click a result to see it beside the original. Hold **Space** to see the original in place, or choose **Slider** to drag a divider across the two images. Scroll to zoom, drag to pan and use the arrow keys to switch models. **Edit this image** starts a new edit.
 

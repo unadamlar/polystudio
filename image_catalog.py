@@ -30,7 +30,17 @@ NOTES = {
 
 
 def gb(size):
+    if size < 1e6:
+        return f"{size / 1e3:.0f} KB"
+    if size < 1e8:
+        return f"{size / 1e6:.1f} MB"
     return f"{size / 1e9:.2f} GB"
+
+
+def remaining(folder, name):
+    size = FILES[Path(name).stem][1]
+    part = folder / (name + ".part")
+    return max(0, size - (part.stat().st_size if part.is_file() else 0))
 
 
 def fetch(folder, names, report, stopped):
@@ -103,7 +113,7 @@ class Catalog(QDialog):
         for i, (key, model) in enumerate(MODELS.items()):
             missing = self.install.missing(key)
             state = "Installed" if not missing else "Manual" if key == "minimax" else gb(
-                sum(FILES[Path(n).stem][1] for n in missing)) + " to download"
+                sum(remaining(self.install.models, n) for n in missing)) + " to download"
             self.list.item(i).setText(model.name + "\n" + state)
         self.key = key = list(MODELS)[self.list.currentRow()]
         model = MODELS[key]
@@ -124,8 +134,7 @@ class Catalog(QDialog):
                 source, size, _ = spec
                 if name in self.missing:
                     total += size
-                    part = path.with_name(path.name + ".part")
-                    needed += max(0, size - (part.stat().st_size if part.is_file() else 0))
+                    needed += remaining(self.install.models, name)
                     if path.exists():
                         conflict = f"{path.name} has an unexpected size. Move it aside to download the listed version."
                 state += f"  ·  {gb(size)}  ·  {source[0].split('/')[0]}"
@@ -142,7 +151,8 @@ class Catalog(QDialog):
             self.action.setEnabled(False)
         elif self.missing:
             free = shutil.disk_usage(self.install.models).free
-            self.action.setText(f"Download {gb(total)}")
+            label = "Resume" if needed < total else "Download"
+            self.action.setText(f"{label} {gb(needed)}" if needed else "Verify files")
             self.status.setText(conflict or f"{gb(free)} free. Only missing files come from {HF}. Partial files resume.")
             if free < needed:
                 conflict = f"Free another {gb(needed - free)} to continue."

@@ -121,12 +121,13 @@ QLabel#chip[state="failed"] { background: RED; }
 QLabel#rowtitle[changed="true"] { color: #ffab80; }
 QFrame#row:hover { background: #292c2d; }
 QFrame#row[changed="true"] { background: #302924; }
-QLineEdit, QComboBox, QSpinBox, QPlainTextEdit {
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
     background: #17191a; border: 1px solid #393c3e; border-radius: 4px; padding: 5px 8px;
     selection-background-color: #88432a; selection-color: white; }
-QLineEdit:hover, QComboBox:hover, QSpinBox:hover { border-color: #56595b; }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus { border-color: ACCENT; }
+QLineEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover { border-color: #56595b; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus { border-color: ACCENT; }
 QComboBox { padding-right: 26px; }
+QComboBox#canvasPreset { padding-right: 1px; }
 QComboBox::drop-down { border: none; width: 26px; }
 QComboBox::down-arrow { image: url("ASSETS/arrow.svg"); }
 QWidget#benchmark QComboBox::drop-down { width: 28px; }
@@ -134,6 +135,9 @@ QWidget#benchmark QComboBox::down-arrow, QComboBox#profile::down-arrow { image: 
 QWidget#benchmark QSpinBox::up-button, QWidget#benchmark QSpinBox::down-button { width: 26px; border: none; }
 QWidget#benchmark QSpinBox::up-arrow { image: url("ASSETS/chevron-up.svg"); width: 10px; height: 6px; }
 QWidget#benchmark QSpinBox::down-arrow { image: url("ASSETS/chevron-down.svg"); width: 10px; height: 6px; }
+QAbstractSpinBox#imageSetting::up-button, QAbstractSpinBox#imageSetting::down-button { width: 19px; border: none; }
+QAbstractSpinBox#imageSetting::up-arrow { image: url("ASSETS/chevron-up.svg"); width: 10px; height: 6px; }
+QAbstractSpinBox#imageSetting::down-arrow { image: url("ASSETS/chevron-down.svg"); width: 10px; height: 6px; }
 QWidget#benchmark QComboBox, QWidget#benchmark QSpinBox { min-height: 23px; padding-left: 10px; }
 QPushButton#contextMode { border-radius: 0; border: 1px solid #414445; color: #c0c3c4; }
 QPushButton#contextMode[edge="first"] { border-top-left-radius: 8px; border-bottom-left-radius: 8px; }

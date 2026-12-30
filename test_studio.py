@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 import connections as C  # noqa: E402
-import image_catalog  # noqa: E402
+import image_catalog
 import image_engine as images  # noqa: E402
 import installer as I  # noqa: E402
 import llamacpp  # noqa: E402
@@ -56,6 +56,16 @@ real_run = subprocess.run
 
 
 class ImageRecipes(unittest.TestCase):
+    def test_tuning_reaches_sampler_and_respects_fixed_schedule(self):
+        graph = images.workflow("fibo", "Boat", 704, 640, 42, steps=13, cfg=3.5)
+        sample = graph["sample"]["inputs"]
+        self.assertEqual((sample["steps"], sample["cfg"]), (13, 3.5))
+        with self.assertRaisesRegex(ValueError, "fixed"):
+            images.workflow("turbo", "Boat", 704, 640, 42, steps=13)
+        turbo = images.workflow("turbo", "Boat", 704, 640, 42, steps=8, cfg=1.5)
+        self.assertEqual(turbo["sample"]["inputs"]["cfg"], 1.5)
+        self.assertEqual(len(turbo["schedule"]["inputs"]["sigmas"].split(",")), 9)
+
     def test_reference_and_prompt_reach_every_sampler(self):
         for key in images.MODELS:
             with self.subTest(key=key):
@@ -356,7 +366,7 @@ class StudioTest(unittest.TestCase):
         p.attach(QImage(160, 100, QImage.Format.Format_RGB32))
         p.all.click()
         self.assertEqual(set(p.selected()), images.MODELS.keys() - {"minimax"})
-        self.assertEqual(p.match.text(), "Match  ·  1280 × 800")
+        self.assertEqual(p.dimensions(), (1280, 800))
         p.seed.setText("1234")
         p.snapshot("Boat")
         p.new.click()
@@ -379,7 +389,7 @@ class StudioTest(unittest.TestCase):
         p.engine = mock.Mock(process=None, shared=True)
         p.engine.start.return_value = None
         image = p.store / "result.png"
-        self.assertTrue(QImage(8, 8, QImage.Format.Format_RGB32).save(str(image)))
+        self.assertTrue(QImage(1024, 1024, QImage.Format.Format_RGB32).save(str(image)))
         p.engine.render.side_effect = [(image.read_bytes(), 3.2), RuntimeError("Not enough memory")]
 
         def sync(fn, done):
@@ -395,6 +405,84 @@ class StudioTest(unittest.TestCase):
                          [(key, "Sailboat", 1024, 1024, 51) for key in ("flux", "fibo")])
         self.assertIn("Fibo 2.0 Dev: Not enough memory", p.message.text())
         self.assertTrue((p.current / "flux.png").exists())
+        p.reset()
+        p.restore(p.history.item(0))
+        self.assertEqual(list(p.pictures), ["flux"])
+
+    def test_repeat_edits_keep_matching_seeds_canvas_and_tuning_in_history(self):
+        p = self.image_page()
+        p.attach(QImage(640, 480, QImage.Format.Format_RGB32))
+        p.prompt.setPlainText("Sailboat")
+        p.models["edit"].click()
+        p.tuning["flux"] = {"steps": 7, "cfg": 1.5}
+        p.runs.setValue(2)
+        p.set_size(2048, 256)
+        self.assertFalse(p.go.isEnabled())
+        p.set_size(513, 373)
+        self.assertEqual(p.shape.currentText(), "Custom")
+        self.assertEqual(p.go.text(), "Generate 4 images")
+        p.seed.setText("2147483647")
+        p.stream = mock.Mock()
+        p.engine = mock.Mock(process=None, shared=True)
+        p.engine.start.return_value = None
+        p.engine.render.side_effect = lambda *args, **kw: (p.engine.upload.call_args.args[0], 1.5)
+        p.background.run = lambda fn, done: done(fn())
+        p.go.click()
+        p.engine.upload.assert_called_once()
+        calls = p.engine.render.call_args_list
+        self.assertEqual([c.args[:5] for c in calls], [
+            (key, "Sailboat", 544, 384, seed) for key in ("flux", "edit") for seed in (2147483647, 0)])
+        self.assertEqual(calls[0].kwargs, p.tuning["flux"])
+        self.assertEqual(calls[2].kwargs, {"steps": 4, "cfg": 1})
+        p.reset()
+        p.restore(p.history.item(0))
+        self.assertEqual(p.dimensions(), (513, 373))
+        self.assertEqual(p.runs.value(), 2)
+        self.assertEqual(p.tuning["flux"], {"steps": 7, "cfg": 1.5})
+        self.assertEqual(list(p.pictures), ["flux", "flux-2", "edit", "edit-2"])
+        for path in p.pictures.values():
+            image = QImage(str(path))
+            self.assertEqual((image.width(), image.height()), p.dimensions())
+        self.assertIn("Seed 0", p.result_details("flux-2"))
+        p.set_size(640, 480)
+        self.assertEqual(p.info["size"], [513, 373])
+
+    def test_images_restore_legacy_preset_and_timing(self):
+        p = self.image_page()
+        p.prompt.setPlainText("Boat")
+        folder, info = p.snapshot()
+        for key in ("size", "runs", "tuning"):
+            del info[key]
+        info.update(shape=1, results={"flux": 4.5})
+        (folder / "run.json").write_text(json.dumps(info))
+        QImage(16, 16, QImage.Format.Format_RGB32).save(str(folder / "flux.png"))
+        p.restore(p.history.item(0))
+        self.assertEqual(p.dimensions(), (1344, 768))
+        self.assertEqual(list(p.pictures), ["flux"])
+        self.assertIn("16 steps", p.result_details("flux"))
+
+    def test_cancel_repeats_keeps_finished_images_and_stops_queue(self):
+        p = self.image_page()
+        p.prompt.setPlainText("Boat")
+        p.set_size(256, 256)
+        p.runs.setValue(3)
+        p.stream = mock.Mock()
+        p.engine = mock.Mock(process=None, shared=True)
+        p.engine.start.return_value = None
+        image = p.store / "output.png"
+        QImage(256, 256, QImage.Format.Format_RGB32).save(str(image))
+
+        def render(*args, **kwargs):
+            if p.info["results"]:
+                p.stop.click()
+                return InterruptedError()
+            return image.read_bytes(), 1.
+
+        p.engine.render.side_effect = render
+        p.background.run = lambda fn, done: done(fn())
+        p.go.click()
+        self.assertEqual(p.engine.render.call_count, 2)
+        self.assertEqual(p.message.text(), "Cancelled. 1 saved.")
         p.reset()
         p.restore(p.history.item(0))
         self.assertEqual(list(p.pictures), ["flux"])

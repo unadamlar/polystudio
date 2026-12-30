@@ -136,23 +136,29 @@ Choose a private background chat cache folder under **Reusing earlier prompts**,
 
 ## Local images
 
-Use **Images → Image setup…** with an existing ComfyUI installation. The image engine is separate from the chat runtimes. Studio doesn’t install Python packages or download weights for it.
+Use **Images → Image setup…** with an existing ComfyUI installation. The image engine is separate from the chat runtimes. Studio can download model files but leaves Python and ComfyUI installation to you.
 
 1. Select the ComfyUI folder containing `main.py` and the Python executable you use to run it. Pick the executable inside its virtual environment, even if it links to another Python.
-2. Select the parent of `diffusion_models`, `text_encoders` and `vae`. Setup lists the exact filenames for each model and highlights missing files. Keep those names directly inside each subfolder.
+2. Select the parent of `diffusion_models`, `text_encoders` and `vae`, or an empty folder. Save, then open **Browse & download…**. You can also get there from **Download models → Image models…**.
 3. Use a recent ComfyUI with the built-in nodes for your models. Studio starts a loopback-only process with `--offline`, custom nodes disabled and a temporary working directory. **Release memory** stops it. Studio also stops it after three idle minutes, when you start a chat model or when Studio closes.
 
 If another app already runs the same ComfyUI installation, you can opt into sharing its port in **Image setup…**. The server must have been started with the absolute path to the same `main.py`, `--offline` and `--listen 127.0.0.1`. It must have access to the same model files. If the port is closed, Studio starts its own process. Other clients on a shared engine may see the prompts and images in its job history and temporary files. Studio cancels only its own job and leaves the shared process and its memory cache running.
 
 ### Models and comparisons
 
+The catalog lists the models Studio has workflows for. Browsing works offline. Select a model to see the exact files, their sizes and sources, and the remaining download. **Download** fetches only missing files from Hugging Face and creates the required subfolders. **Cancel download** keeps partial files for **Resume**. Studio checks each download against a pinned SHA-256 checksum. It recognizes existing files by name and size; if a size differs, move that file aside before downloading. Generation never triggers a download.
+
 The included settings use INT8 ConvRot for FLUX.3 Klein, Fibo 2.0 Dev, Fibo 2.0 Edit Turbo, Ming 0.2 Design and both Qwen Image 2.1 variants. FLUX and Fibo share a Qwen3-VL 4B encoder and FLUX.2 decoder. Ming uses the smaller Ling W4A8 encoder. The two Qwens use a Qwen3-VL 8B encoder. Fibo Edit Turbo requires an image. MiniMax H3 Image uses pruned W4A8 weights and requires a separate selection and licence confirmation. Check the [licence](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE) for the computer running inference.
 
-For edits, Studio scales the entire image to about one megapixel, rounding dimensions to multiples of 32. It keeps the original for comparison. Models run one at a time with the same input and seed but their own settings. A seed helps reproduce a run within a model; different models can interpret it differently. Clear the seed field for a new random seed.
+**Canvas** sets output width and height in pixels for both new images and edits. **Auto** starts an edit near one megapixel. **Original** uses the source dimensions when they fit. Enter any size from 256 to 2048 per side, between 1:4 and 4:1. Larger canvases may exhaust GPU memory. If the aspect ratio changes, Studio previews a center crop and keeps the original file. The engine works in multiples of 32; Studio trims the extra edges to save the exact requested size. Comparison uses the same framing as the edit.
 
-While rendering, the percentage tracks the current model’s refinement steps. With Qt WebSockets, Studio estimates the time left in this stage from completed steps. Decoding and saving follow. The times above results are individual measurements from submission to retrieval, including queueing and loading, excluding engine startup.
+**Runs per model** makes 1–12 images on each selected model, one at a time. Leave **Seed** blank for a random start or enter a number to repeat a sequence. Each model starts at that same number and adds one per variation, wrapping to zero after 2147483647. Different models can interpret a seed differently.
 
-The system Pictures folder contains `PolyStudio/` with a directory per run or saved setup. Each contains `run.json` (including your prompt and seed), `input.png` for edits and a PNG per successful model. A cancellation keeps finished images. To remove an entry, move its directory out of `PolyStudio/` and reopen **Images**. Treat generation files as private: shared engines may also embed prompts in PNG metadata.
+Click the **steps** count next to a model to tune it. Each step refines the image. More steps take longer and may give no improvement. Qwen Image 2.1 Turbo has a fixed eight-step schedule. **Prompt guidance (CFG)** controls how strongly the sampler favors the prompt; higher settings can slow rendering and distort details. **Reset to defaults** restores the model’s starting values. **Save setup…** keeps tuning, size and run count with the prompt and reference.
+
+The header tracks the current image and total count. With Qt WebSockets, Studio shows the current step, percentage and estimated time left in that stage. Decoding and saving follow. The times above results are individual measurements from submission to retrieval, including queueing and loading, excluding engine startup. Open a result to see its seed, steps and guidance.
+
+The system Pictures folder contains `PolyStudio/` with a directory per batch or saved setup. Each contains `run.json` (including your prompt and settings), `input.png` for edits and a PNG per completed image. Cancellation keeps finished images. To remove an entry, move its directory out of `PolyStudio/` and reopen **Images**. Treat generation files as private: shared engines may also embed prompts in PNG metadata.
 
 ## Benchmark a model
 
