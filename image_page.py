@@ -114,6 +114,10 @@ ADAPTERS = {
     "qwen-image-2.1-qma-camera-angles.safetensors": (
         "Camera angles", ("Move the camera. Try 30 steps and guidance 3. Example prompt:\n"
                           "<qma> front-left quarter view low-angle shot close-up"), 1., True),
+    "chatrlabs-omni-lora-v0.2-bf16.safetensors": (
+        "Omni v0.2", ("Improves natural anatomy and prompt adherence for Qwen Image 2.1. "
+                      "Trained for 35 steps, guidance 5 and strength 1.0. Qwen research licence; "
+                      "check commercial use terms."), 1.0, False),
 }
 
 

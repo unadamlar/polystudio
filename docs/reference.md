@@ -146,6 +146,8 @@ Messages stay in the conversation. A follow-up without a new attachment edits th
 
 If the prompt writer or image model is missing, Studio starts its download in the background. The first setup still uses the one-time **Images → Image setup…** dialog for ComfyUI itself. You can switch to other Studio pages while an image is rendering.
 
+Create uses Qwen Image 2.1 Turbo by default. When `chatrlabs-omni-lora-v0.2-bf16.safetensors` is installed in the `qwen` folder under `loras`, Create switches to the standard Qwen Image 2.1 model with the [ChatR Labs Omni v0.2 LoRA](https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-LoRA-v0.1/tree/main/omni_v0.2) at strength 1.0, 35 steps and guidance 5. This gives more natural anatomy and closer prompt adherence at the cost of slower rendering. Check the LoRA’s Qwen research licence for commercial use.
+
 ## Local images
 
 Open **Images → Image setup…**. The image engine is separate from the chat runtimes.

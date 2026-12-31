@@ -271,7 +271,11 @@ class CreateChat(QWidget):
             self.add_assistant("The local image engine needs a one-time setup first.")
             self.images.configure()
             return
-        model = next((key for key in ("turbo", "qwen", "flux") if not self.images.install.missing(key)), None)
+        omni = "chatrlabs-omni-lora-v0.2-bf16.safetensors"
+        qwen = not self.images.install.missing("qwen")
+        use_omni = qwen and omni in self.images.install.loras("qwen")
+        model = "qwen" if use_omni else next(
+            (key for key in ("turbo", "qwen", "flux") if not self.images.install.missing(key)), None)
         missing = "assistant" if self.images.install.missing("assistant") else None if model else "turbo"
         if missing:
             title = "prompt writer" if missing == "assistant" else "image model"
@@ -296,6 +300,7 @@ class CreateChat(QWidget):
         width, height = self.chat_size(source)
         render_width, render_height = engine_size(width, height)
         seed = secrets.randbelow(2**31)
+        render_options = {"lora": omni, "strength": 1.0, "steps": 35, "cfg": 5.0, "negative": " "} if use_omni else {}
 
         def work():
             pix = None if source.isNull() else source.scaled(
@@ -308,7 +313,7 @@ class CreateChat(QWidget):
                 reference = self.images.engine.upload(png(framed(source, width, height)))
             started = time.monotonic()
             data, seconds = self.images.engine.render(
-                model, prompt, render_width, render_height, seed, reference, self.images.cancelled)
+                model, prompt, render_width, render_height, seed, reference, self.images.cancelled, **render_options)
             return prompt, data, seconds if seconds is not None else time.monotonic() - started
 
         def done(result):
@@ -338,6 +343,7 @@ class CreateChat(QWidget):
                             path.write_bytes(data)
                         path.with_suffix(".json").write_text(json.dumps(
                             {"request": text, "prompt": prompt, "model": model,
+                             **({"lora": omni, "strength": 1.0} if use_omni else {}),
                              "width": width, "height": height, "seed": seed,
                              "edit": not source.isNull()}, indent=2))
                     except OSError as save_error:

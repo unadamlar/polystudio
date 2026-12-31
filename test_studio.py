@@ -563,6 +563,40 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(c.last_image.isNull())
         self.assertTrue(c.new.isEnabled())
 
+    def test_create_chat_uses_installed_omni_lora_with_qwen_base(self):
+        p = self.image_page()
+        (p.install.models / images.EXTRAS["assistant"][1][0]).write_bytes(b"x")
+        lora = p.install.models / "loras" / "qwen" / "chatrlabs-omni-lora-v0.2-bf16.safetensors"
+        lora.parent.mkdir(parents=True)
+        lora.write_bytes(b"x")
+        p.refresh_models()
+        c = self.w.create
+        p.engine = mock.Mock(process=None, shared=False)
+        p.engine.start.return_value = None
+        p.engine.suggest.return_value = "A detailed scene"
+        output = QImage(64, 64, QImage.Format.Format_RGB32)
+        output.fill(Qt.GlobalColor.green)
+        p.engine.render.return_value = (png(output), .2)
+        p.engine.upload.side_effect = lambda data: data
+
+        def sync(fn, done):
+            try:
+                value = fn()
+            except Exception as err:
+                value = err
+            done(value)
+
+        p.background.run = sync
+        c.input.setPlainText("A quiet forest")
+        c.send()
+        call = p.engine.render.call_args
+        self.assertEqual(call.args[0], "qwen")
+        self.assertEqual(call.kwargs["lora"], lora.name)
+        self.assertEqual(call.kwargs["strength"], 1.0)
+        self.assertEqual(call.kwargs["steps"], 35)
+        self.assertEqual(call.kwargs["cfg"], 5.0)
+        self.assertIn("chatrlabs-omni-lora-v0.2-bf16", c.turns[-1]["path"].with_suffix(".json").read_text())
+
     def test_create_chat_starts_a_missing_model_download_automatically(self):
         p = self.image_page()
         c = self.w.create
