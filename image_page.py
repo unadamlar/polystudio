@@ -68,6 +68,14 @@ from PyQt6.QtWidgets import (
 
 from image_catalog import Catalog
 from image_engine import FORCEEDIT, MODELS, UPSCALER, Engine, Installation
+from image_setup import (
+    SetupTask,
+    find_comfy,
+    install_comfy,
+    managed_folder,
+    python_for,
+    search_roots,
+)
 from image_tools import MaskDialog, blank, composite, extend, fit_dialog, png
 from installer import Background
 from look import icon
@@ -570,9 +578,56 @@ class Images(QSplitter):
     def configure(self):
         dialog = QDialog(self, windowTitle="Local image setup")
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("Use an existing ComfyUI installation", objectName="blanktitle"))
-        layout.addWidget(QLabel("Studio starts it offline when you generate. Model files stay where they are."))
+        layout.addWidget(QLabel("ComfyUI", objectName="blanktitle"))
+        layout.addWidget(QLabel("Studio starts ComfyUI offline when you generate and stops it when idle."))
         fields = {}
+
+        def use(folder):
+            folder = Path(folder)
+            if (folder / "ComfyUI" / "main.py").is_file() and not (folder / "main.py").is_file():
+                folder /= "ComfyUI"
+            if fields["comfy"].text() != str(folder):
+                fields["comfy"].setText(str(folder))
+                fields["python"].setText(python_for(folder))
+                fields["models"].setText(str(folder / "models"))
+
+        def run(title, task):
+            progress = SetupTask(dialog, title, task)
+            result = progress.result if progress.exec() else None
+            progress.deleteLater()
+            return result
+
+        def find():
+            matches = run("Find ComfyUI", lambda report, stop: find_comfy(search_roots(), report, stop))
+            if matches is None:
+                return
+            if not matches:
+                QMessageBox.information(dialog, "Find ComfyUI", "No installation found. Choose a folder manually or install ComfyUI.")
+                return
+            path, selected = QInputDialog.getItem(dialog, "Find ComfyUI", "Choose an installation you trust:",
+                                                  list(map(str, matches)), editable=False)
+            if selected:
+                use(path)
+
+        managed = managed_folder()
+
+        def install_new():
+            if (managed / "main.py").is_file():
+                use(managed)
+                return
+            answer = QMessageBox.question(dialog, "Install ComfyUI",
+                                          f"Install ComfyUI and a separate Python environment in\n{managed}?\n\n"
+                                          "Downloads several GB from GitHub, PyPI and PyTorch. Models are downloaded separately.",
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                          QMessageBox.StandardButton.No)
+            if answer == QMessageBox.StandardButton.Yes and run(
+                    "Install ComfyUI", lambda report, stop: install_comfy(managed, report, stop)):
+                use(managed)
+                shared.setChecked(False)
+                managed_button.setText("Use Studio copy")
+
+        managed_button = button("Use Studio copy" if (managed / "main.py").is_file() else "Install ComfyUI…", install_new)
+        layout.addLayout(row(button("Find ComfyUI…", find), managed_button, None))
         for key, title in (("comfy", "ComfyUI folder"), ("python", "Python executable for ComfyUI"),
                            ("models", "Models folder")):
             field = QLineEdit(self.settings.value(key, ""), accessibleName=title)
@@ -581,14 +636,10 @@ class Images(QSplitter):
             def choose(_, name=key, label=title, edit=field):
                 path = (QFileDialog.getOpenFileName(dialog, label)[0] if name == "python"
                         else QFileDialog.getExistingDirectory(dialog, label))
-                if path:
+                if path and name == "comfy":
+                    use(path)
+                elif path:
                     edit.setText(path)
-                    if name == "comfy":
-                        fields["models"].setText(str(Path(path) / "models"))
-                        for sub in (".venv/bin/python", "venv/bin/python", ".venv/Scripts/python.exe", "venv/Scripts/python.exe"):
-                            if (Path(path) / sub).is_file():
-                                fields["python"].setText(str(Path(path) / sub))
-                                break
             layout.addWidget(QLabel(title, objectName="caption"))
             layout.addLayout(row(field, button("Choose…", choose)))
         shared = QCheckBox("Reuse this offline ComfyUI if running on 127.0.0.1")
@@ -604,6 +655,8 @@ class Images(QSplitter):
             install = Installation(*(Path(f.text()).expanduser().absolute() if f.text() else Path() for f in fields.values()))
             problem = install.problem()
             lines = [problem] if problem else []
+            if (install.comfy / ".polystudio-cpu").is_file():
+                lines.append("No supported GPU detected during installation. Generation will run on CPU.")
             for key, model in MODELS.items():
                 missing = install.missing(key)
                 lines.append(f"{model.name}  ·  {'Missing' if missing else 'Ready'}")
@@ -621,8 +674,14 @@ class Images(QSplitter):
             field.textChanged.connect(check)
         shared.toggled.connect(check)
         port.textChanged.connect(check)
+        if not fields["comfy"].text():
+            for folder in (managed, Path.home() / "ComfyUI", Path.home() / "Documents/ComfyUI",
+                           Path.home() / "ComfyUI_windows_portable/ComfyUI"):
+                if (folder / "main.py").is_file():
+                    use(folder)
+                    break
         check()
-        fit_dialog(dialog, 640, 550)
+        fit_dialog(dialog, 640, 620)
         if dialog.exec():
             self.release()
             self.install = check()
@@ -1605,7 +1664,7 @@ class Images(QSplitter):
                 col.addWidget(QLabel("Generating…", objectName="blanktitle"))
             elif self.install.problem():
                 col.addWidget(QLabel("Set up local generation", objectName="blanktitle"))
-                col.addWidget(QLabel("Choose ComfyUI and your model folder.", objectName="muted"))
+                col.addWidget(QLabel("Find or install ComfyUI and choose a models folder.", objectName="muted"))
                 col.addWidget(button("Image setup…", self.configure, "primary"))
             elif not any(box.isEnabled() for key, box in self.models.items() if key != "minimax"):
                 col.addWidget(QLabel("Choose an image model", objectName="blanktitle"))

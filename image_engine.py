@@ -281,6 +281,7 @@ class Engine:
         with (self.root / "engine.log").open("wb") as log:
             self.process = subprocess.Popen(
                 [install.python, install.comfy / "main.py", "--listen", "127.0.0.1", "--port", str(self.port),
+                 *(["--cpu"] if (install.comfy / ".polystudio-cpu").is_file() else []),
                  "--offline", "--disable-all-custom-nodes", "--whitelist-custom-nodes", plugin.name,
                  "--disable-auto-launch", "--disable-metadata",
                  "--base-directory", self.root, "--extra-model-paths-config", paths, "--reserve-vram", "1.0"],
