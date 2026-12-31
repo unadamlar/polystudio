@@ -2477,6 +2477,19 @@ class StudioTest(unittest.TestCase):
             self.assertFalse(M.started())
         self.assertFalse(self.starts)
 
+    def test_strata_names_only_native_nano_builds(self):
+        c = dict(preset="polystudio-test", port=8082, exe="strata")
+        for build in ("Compact", "Ultra"):
+            path = f"/models/NemoChonk-Nano-95B-A7B-{build}.strata"
+            cmd = M.strata.command(dict(c, args=["--model", path]))
+            self.assertEqual(cmd[cmd.index("--model-path") + 1], path)
+            self.assertEqual(cmd[cmd.index("--family") + 1], "nemochonk")
+            self.assertEqual(cmd[cmd.index("--model") + 1], build)
+            self.assertEqual(cmd[cmd.index("--custom-label") + 1], Path(path).stem)
+        for suffix in ("Vision.strata", "DMTP5.strata", "Compact.gguf", "Preview-UD-IQ2_XXS.gguf"):
+            cmd = M.strata.command(dict(c, args=["--model", "/models/NemoChonk-Nano-95B-A7B-" + suffix]))
+            self.assertNotIn("--family", cmd)
+
     def test_strata_requires_matching_plan_and_refuses_reused_servers(self):
         c = dict(args=["--model", "/models/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"],
                  preset="polystudio-test", port=8082, exe="strata")
@@ -2531,6 +2544,12 @@ class StudioTest(unittest.TestCase):
                 [], 2, "", "usage: strata launch\nstrata launch: error: invalid context\n")):
             with self.assertRaisesRegex(ValueError, "invalid context"):
                 M.strata.run(["strata"])
+        error = json.dumps({"error": {"message": "this model type is not supported"}})
+        with mock.patch.object(M.subprocess, "run", return_value=subprocess.CompletedProcess([], 5, error, "")):
+            with self.assertRaisesRegex(ValueError, "could not identify this pack"):
+                M.strata.run(["strata", "launch", "--model-path", "unknown.strata"])
+            with self.assertRaisesRegex(ValueError, "llama.cpp"):
+                M.strata.run(["strata", "launch", "--model-path", "unknown.gguf"])
 
     def test_occupied_port_keeps_running_model_and_saved_settings(self):
         self.running()

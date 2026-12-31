@@ -240,9 +240,13 @@ def command(c):
         cmd.extend(["--family", build["family"], "--model", build["model"]])
     else:
         cmd.extend(["--model-path", model])
+        name = Path(model).name
+        # Terminal 0.2.35 reads "arch" but Nano packs store "architecture".
+        if nano := re.fullmatch(r"NemoChonk-Nano-95B-A7B-(Compact|Ultra)\.strata", name, re.I):
+            # A custom label makes setup use this file even when both builds share a folder.
+            cmd.extend(["--family", "nemochonk", "--model", nano[1].title(), "--custom-label", Path(model).stem])
         # Terminal 0.1.85 needs an explicit size to recognise Unsloth's two-shard Qwen4.
-        qwen = re.fullmatch(r"Qwen4-35B-A3B-(UD-(?:IQ4_XS|IQ3_XXS|Q4_K_XL))-00001-of-00002\.gguf", Path(model).name, re.I)
-        if qwen:
+        elif qwen := re.fullmatch(r"Qwen4-35B-A3B-(UD-(?:IQ4_XS|IQ3_XXS|Q4_K_XL))-00001-of-00002\.gguf", name, re.I):
             cmd.extend(["--family", "qwen4-35b-a3b", "--model", qwen[1]])
     for key, default in (("--context", "8192"), ("--parallel", "1"), ("--vision", "off"), ("--drafting", "auto")):
         cmd.extend([key, flags.get(key, [default])[-1]])
@@ -333,9 +337,11 @@ def run(cmd, timeout=None, launch=None):
     if result.returncode or not data.get("ok") or data.get("serving") is False:
         error = data.get("error")
         message = (error.get("message") if isinstance(error, dict) else error) or data.get("message")
-        if message and "this model type is not supported" in message:
-            raise ValueError("Strata does not support this model type. Try importing it with llama.cpp.")
-        if message and "not a model size Strata knows" in message:
+        if message and ("this model type is not supported" in message or "not a model size Strata knows" in message):
+            if "--model-path" in cmd and Path(cmd[cmd.index("--model-path") + 1]).suffix.lower() == ".strata":
+                raise ValueError("Strata could not identify this pack. Check its original filename or choose the matching build in Download models.")
+            if "this model type is not supported" in message:
+                raise ValueError("Strata does not support this model type. Try importing it with llama.cpp.")
             raise ValueError("Strata does not recognise this model variant. Choose a different build or try llama.cpp.")
         raise ValueError(message or "Strata could not start this model.")
     return data
