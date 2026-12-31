@@ -46,6 +46,7 @@ app = QApplication.instance() or QApplication([])
 import connections as C  # noqa: E402
 import image_catalog
 import image_engine as images  # noqa: E402
+import image_setup  # noqa: E402
 import installer as I  # noqa: E402
 import llamacpp  # noqa: E402
 import manager as M  # noqa: E402
@@ -58,6 +59,31 @@ real_run = subprocess.run
 
 
 class ImageRecipes(unittest.TestCase):
+    def test_find_comfy_in_renamed_folder_and_preserve_venv_path(self):
+        root = SANDBOX / "image-setup"
+        folder = root / "renamed" / "engine"
+        (folder / "comfy").mkdir(parents=True)
+        (root / "main.py").touch()
+        (folder / "main.py").touch()
+        (folder / "folder_paths.py").touch()
+        python = folder / ".venv" / image_setup.PYTHON
+        python.parent.mkdir(parents=True)
+        python.touch()
+        self.assertEqual(image_setup.find_comfy([root], mock.Mock(), lambda: False), [folder])
+        self.assertEqual(image_setup.python_for(folder), str(python))
+        with self.assertRaises(FileExistsError):
+            image_setup.install_comfy(folder, mock.Mock(), lambda: False)
+        self.assertTrue(python.exists())
+
+    def test_bf16_changes_weights_and_keeps_model_specific_workflow(self):
+        for key in ("fibo", "edit", "ming", "turbo", "qwen"):
+            base = images.workflow(key, "Boat", 704, 640, 42, "input.png")
+            variant = images.workflow(key + "_bf16", "Boat", 704, 640, 42, "input.png")
+            weights = variant["model"]["inputs"]["unet_name"]
+            self.assertTrue(weights.endswith("_bf16.safetensors"))
+            base["model"]["inputs"]["unet_name"] = weights
+            self.assertEqual(base, variant)
+
     def test_mask_paints_a_point_and_preserves_every_other_pixel(self):
         image = QImage(64, 32, QImage.Format.Format_RGB32)
         image.fill(Qt.GlobalColor.red)
@@ -160,10 +186,11 @@ class ImageRecipes(unittest.TestCase):
                 self.assertEqual(graph["source"]["inputs"]["image"], "input.png")
 
     def test_text_only_does_not_send_a_dummy_reference(self):
-        for key in images.MODELS.keys() - {"edit"}:
+        for key in images.MODELS.keys() - {"edit", "edit_bf16"}:
             self.assertNotIn("source", images.workflow(key, "A boat", 1024, 1024, 0))
-        with self.assertRaises(ValueError):
-            images.workflow("edit", "A boat", 1024, 1024, 0)
+        for key in ("edit", "edit_bf16"):
+            with self.assertRaises(ValueError):
+                images.workflow(key, "A boat", 1024, 1024, 0)
 
     def test_model_requires_its_exact_local_encoder_and_decoder(self):
         folder = SANDBOX / "image-files"
@@ -192,6 +219,12 @@ class ImageRecipes(unittest.TestCase):
             self.assertEqual(dest.read_bytes(), b"abcdef")
             with self.assertRaises(FileExistsError):
                 image_catalog.fetch(folder, [name], mock.Mock(), lambda: False)
+            image_catalog.verify(folder, [name], mock.Mock(), lambda: False)
+            dest.write_bytes(b"fedcba")
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                image_catalog.verify(folder, [name], mock.Mock(), lambda: False)
+            self.assertEqual(dest.read_bytes(), b"fedcba")
+            get.assert_called_once()
             dest.unlink()
             part.write_bytes(b"broken")
             with self.assertRaisesRegex(ValueError, "checksum"):
@@ -485,6 +518,14 @@ class StudioTest(unittest.TestCase):
         self.assertIn("Move it aside", dialog.status.text())
         dialog.list.setCurrentRow(list(images.MODELS).index("minimax"))
         self.assertFalse(dialog.action.isEnabled())
+        dialog.search.setText("Fibo Dev BF16")
+        self.assertEqual(dialog.key, "fibo_bf16")
+        self.assertIn("Comfy-Org", dialog.note.text())
+        self.assertIn("BF16", p.models["fibo_bf16"].text())
+        self.assertIn("mosche-brain", p.models["flux"].text())
+        self.assertFalse(dialog.check.isHidden())
+        dialog.search.setText("unknown release")
+        self.assertTrue(dialog.action.isHidden())
         dialog.deleteLater()
 
     def test_images_create_edit_and_compare_exclude_restricted_model(self):
@@ -879,7 +920,7 @@ class StudioTest(unittest.TestCase):
         p.reset()
         p.restore(child / "run.json")
         self.assertEqual(p.parent_edit, [origin.name, "flux"])
-        p.favorites.click()
+        p.session_type.setCurrentText("Favorites")
         self.assertEqual(p.history.count(), 1)
         with mock.patch.object(p, "inspect") as inspect:
             p.previous()

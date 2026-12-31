@@ -1,4 +1,5 @@
 """Browse supported image recipes offline and fetch only their missing files."""
+import hashlib
 import shutil
 import threading
 from pathlib import Path
@@ -9,13 +10,15 @@ from PyQt6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
+    QWidget,
 )
 
-from image_engine import EXTRAS, FILES, FLUX, MODELS, SLIM, UNION
+from image_engine import EXTRAS, FILES, FLUX, MODELS, SLIM, UNION, recipe
 from image_tools import fit_dialog
 from installer import HF, Background, download
 
@@ -24,6 +27,7 @@ NOTES = {
     "fibo": "Create or edit with plain text or a structured JSON prompt. Uses stronger prompt guidance by default.",
     "edit": "Edit an existing image in four steps by default. Add a reference to use it.",
     "ming": "Create or edit designs. Uses the smaller Ling W4A8 prompt encoder.",
+    "ming01": "Earlier Ming Design release. Uses its own Ling 0.1 W4A8 encoder and shares the decoder with 0.2.",
     "turbo": "Create or edit on a fixed eight-step schedule. Shares two files with regular Qwen.",
     "qwen": "Create or edit with adjustable steps. Shares two files with Qwen Turbo.",
     "minimax": "Manual installation only. Check the licence for the location of this computer before use.",
@@ -46,6 +50,25 @@ def remaining(folder, name):
     size = FILES[Path(name).stem][1]
     part = folder / (name + ".part")
     return max(0, size - (part.stat().st_size if part.is_file() else 0))
+
+
+def verify(folder, names, report, stopped):
+    for name in names:
+        path = folder / name
+        _, size, sha = FILES[path.stem]
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            percent = -1
+            while chunk := source.read(1 << 24):
+                if stopped():
+                    raise InterruptedError
+                digest.update(chunk)
+                done = source.tell() * 100 // size
+                if done != percent:
+                    report(f"Checking {path.name}…", done)
+                    percent = done
+        if digest.hexdigest() != sha:
+            raise ValueError(f"{path.name} does not match the listed release. No files were changed.")
 
 
 def fetch(folder, names, report, stopped):
@@ -82,12 +105,24 @@ class Catalog(QDialog):
         self.stop = threading.Event()
         self.progress.connect(self.show_progress)
         layout = QHBoxLayout(self)
-        fit_dialog(self, 790, 480)
+        fit_dialog(self, 880, 600)
+        browser = QVBoxLayout()
+        layout.addLayout(browser)
+        self.search = QLineEdit(placeholderText="Find model, quant or publisher", clearButtonEnabled=True)
+        self.search.textChanged.connect(self.filter_models)
+        browser.addWidget(self.search)
         self.list = QListWidget(objectName="imageHistory", accessibleName="Supported image models")
-        self.list.setMinimumWidth(222)
-        layout.addWidget(self.list)
-        detail = QVBoxLayout()
-        layout.addLayout(detail, 1)
+        self.list.setMinimumWidth(272)
+        browser.addWidget(self.list)
+        right = QVBoxLayout()
+        layout.addLayout(right, 1)
+        self.empty = QLabel("No matching models or tools.", objectName="muted")
+        self.empty.hide()
+        right.addWidget(self.empty, 1)
+        self.details = QWidget()
+        right.addWidget(self.details, 1)
+        detail = QVBoxLayout(self.details)
+        detail.setContentsMargins(0, 0, 0, 0)
         self.title = QLabel(objectName="modelTitle")
         self.note = QLabel(wordWrap=True)
         self.files = QLabel(textFormat=Qt.TextFormat.PlainText, textInteractionFlags=Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -103,7 +138,9 @@ class Catalog(QDialog):
         detail.addWidget(self.status)
         detail.addWidget(self.bar)
         actions = QHBoxLayout()
-        detail.addLayout(actions)
+        right.addLayout(actions)
+        self.check = QPushButton("Verify files", clicked=lambda: self.start(verify, self.names))
+        actions.addWidget(self.check)
         actions.addStretch()
         self.close_button = QPushButton("Close", clicked=self.reject)
         self.action = QPushButton(objectName="primary", clicked=self.apply)
@@ -114,14 +151,32 @@ class Catalog(QDialog):
         self.list.currentRowChanged.connect(self.refresh)
         self.list.setCurrentRow(list(TITLES).index(key))
 
+    def filter_models(self):
+        words = self.search.text().lower().split()
+        first = None
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            match = all(word in item.text().lower() for word in words)
+            item.setHidden(not match)
+            if match and first is None:
+                first = i
+        self.empty.setVisible(first is None)
+        self.details.setVisible(first is not None)
+        self.action.setVisible(first is not None)
+        self.check.setVisible(first is not None and not self.missing)
+        if first is not None and self.list.currentItem().isHidden():
+            self.list.setCurrentRow(first)
+
     def refresh(self):
         for i, (key, title) in enumerate(TITLES.items()):
             missing = self.install.missing(key)
             state = "Installed" if not missing else "Manual" if key == "minimax" else gb(
                 sum(remaining(self.install.models, n) for n in missing)) + " to download"
+            if key in MODELS:
+                title = MODELS[recipe(key)].name + "\n" + MODELS[key].release()
             self.list.item(i).setText(title + "\n" + state)
         self.key = key = list(TITLES)[self.list.currentRow()]
-        self.title.setText(TITLES[key])
+        self.title.setText(TITLES[recipe(key)])
         if key in EXTRAS:
             names = EXTRAS[key][1]
             roles = ("Settings", "Preprocessing", "Weights") if key == "segment" else ("Weights",)
@@ -129,11 +184,16 @@ class Catalog(QDialog):
         else:
             model = MODELS[key]
             names, roles = model.files(), ("Model", "Prompt encoder", "Decoder")
-            self.note.setText(f"{NOTES[key]}\n\n{model.steps} steps  ·  Guidance {model.cfg}  ·  "
-                              + ("W4A8" if key == "minimax" else "INT8 ConvRot"))
+            repo, rev = FILES[model.weights][0]
+            self.note.setText(f"{model.release()}  ·  {model.steps} steps  ·  Guidance {model.cfg}\n"
+                              f"{repo}  ·  {rev[:8]}\n\n{NOTES[recipe(key)]}")
+        repo, rev = FILES[Path(names[0]).stem][0]
+        self.link.setText("View MiniMax licence ↗" if key == "minimax" else "View release on Hugging Face ↗")
         self.url = ("https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE" if key == "minimax"
-                    else f"{HF}/{FILES[Path(names[0]).stem][0][0]}")
+                    else f"{HF}/{repo}/tree/{rev}")
         self.missing = self.install.missing(key)
+        self.names = names
+        self.check.setVisible(not self.missing)
         lines = []
         total = needed = 0
         conflict = ""
@@ -158,7 +218,7 @@ class Catalog(QDialog):
         if problem:
             self.action.setText("Image setup…")
         elif key == "minimax":
-            self.action.setText("Select manually in Images")
+            self.action.setText("Manual install only" if self.missing else "Select manually in Images")
             self.action.setEnabled(False)
         elif self.missing:
             free = shutil.disk_usage(self.install.models).free
@@ -171,7 +231,9 @@ class Catalog(QDialog):
             self.action.setEnabled(not conflict)
         else:
             self.action.setText("Done" if key in EXTRAS else "Select model")
-            self.action.setEnabled(key != "edit" or not self.page.source.isNull())
+            self.action.setEnabled(recipe(key) != "edit" or not self.page.source.isNull())
+            self.status.setText("Files found by name and size. Verify files to check the release checksums."
+                                if self.action.isEnabled() else "Add an input image in Images to select this model.")
 
     def apply(self):
         if self.install.problem():
@@ -179,13 +241,18 @@ class Catalog(QDialog):
         elif not self.missing:
             self.accept()
         else:
-            self.stop.clear()
-            self.list.setEnabled(False)
-            self.action.setEnabled(False)
-            self.close_button.setText("Cancel download")
-            self.bar.show()
-            self.worker.run(lambda: fetch(self.install.models, self.missing, self.progress.emit, self.stop.is_set),
-                            self.finished_download)
+            self.start(fetch, self.missing)
+
+    def start(self, task, names):
+        self.stop.clear()
+        self.list.setEnabled(False)
+        self.search.setEnabled(False)
+        self.check.setEnabled(False)
+        self.action.setEnabled(False)
+        self.close_button.setText("Cancel download" if task == fetch else "Cancel check")
+        self.bar.show()
+        self.worker.run(lambda: task(self.install.models, names, self.progress.emit, self.stop.is_set),
+                        lambda error: self.finished_download(error, task == verify))
 
     def show_progress(self, text, percent):
         self.status.setText(text)
@@ -199,15 +266,18 @@ class Catalog(QDialog):
             self.close_button.setText("Cancelling…")
             self.close_button.setEnabled(False)
 
-    def finished_download(self, error):
+    def finished_download(self, error, checking=False):
         self.list.setEnabled(True)
+        self.search.setEnabled(True)
+        self.check.setEnabled(True)
         self.close_button.setEnabled(True)
         self.close_button.setText("Close")
         self.bar.hide()
         self.refresh()
         if isinstance(error, InterruptedError):
-            self.status.setText("Cancelled. Download again to resume.")
+            self.status.setText("Check cancelled." if checking else "Cancelled. Download again to resume.")
         elif error:
-            self.status.setText(f"Download failed: {error}")
+            self.status.setText(f"Check failed: {error}" if checking else f"Download failed: {error}")
         else:
-            self.status.setText("Download complete. Checksums match.")
+            self.status.setText("All files match the listed checksums." if checking else
+                                "Download complete. Downloaded files match their checksums.")

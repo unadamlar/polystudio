@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -27,6 +27,15 @@ class Model:
         return (f"diffusion_models/{self.weights}.safetensors", f"text_encoders/{self.encoder}.safetensors",
                 f"vae/{self.decoder}.safetensors")
 
+    def release(self):
+        precision = "BF16" if self.weights.endswith("_bf16") else "W4A8 pruned" if self.kind == "minimax" else "INT8 ConvRot"
+        repo, _ = FILES[self.weights][0]
+        return f"{precision} · {repo.split('/')[0]}"
+
+
+def recipe(key):
+    return key.removesuffix("_bf16")
+
 
 QWEN = {"encoder": "qwen3vl_8b_int8_convrot", "decoder": "qwen_image_2.1_vae_bf16"}
 MODELS = {
@@ -39,7 +48,12 @@ MODELS = {
     "qwen": Model("Qwen Image 2.1", "qwen_image_2.1_int8_convrot", "qwen_image", 20, **QWEN),
     "minimax": Model("MiniMax H3 Image", "minimax_h3_image_pruned_w4a8", "minimax", 6,
                      encoder="qwen3vl_32b_minimax_h3_nvfp4_awq", decoder="minimax_h3_image_vae_fp16"),
+    "ming01": Model("Ming 0.1 Design", "ming_image_0.1_design_int8_convrot", "qwen_image", 12,
+                    encoder="ming_image_0.1_ling_mini_2.0_w4a8", decoder="ming_image_vae_bf16"),
 }
+for key in ("fibo", "edit", "ming", "turbo", "qwen"):
+    base = MODELS[key]
+    MODELS[key + "_bf16"] = replace(base, name=base.name + " BF16", weights=base.weights.replace("int8_convrot", "bf16"))
 
 
 # Pin the exact files so browsing and planning a download work offline.
@@ -47,6 +61,7 @@ FIBO = ("Comfy-Org/Fibo-2.0", "4742d4bec410034142c8e65559e5f00c6f29eccb")
 MING = ("Comfy-Org/Ming-Image", "6d403d8d73dcad7de33d60c856ceeb1e6a90e591")
 QWEN_REPO = ("Comfy-Org/Qwen-Image-2.1", "aacf31a6d48e707f352ecba714cee0680da3479b")
 FLUX = ("mosche-brain/FLUX.3-image-klein-int8-convrot", "345c34613290d655ec25961f00f9bf92857e614d")
+MINIMAX = ("Comfy-Org/MiniMax-H3-Image", "bacff39403ac8e4a4cb6e34d5a130455b3da3bf2")
 UPSCALER = "RealESRGAN_x4plus.safetensors"
 FORCEEDIT = {"flux": "ForceEdit-flux-3-image-klein.safetensors", "edit": "ForceEdit-Fibo-2.0-edit-turbo.safetensors"}
 CONTROL = "Qwen-Image-2.1-Fun-Controlnet-Union"
@@ -75,6 +90,16 @@ FILES = {
     MODELS["turbo"].weights: (QWEN_REPO, 7256787829, "8144a0182964aa8403ad6dbc011db837304167d235161b9aabaa8532e967314c"),
     MODELS["qwen"].encoder: (QWEN_REPO, 9350798360, "8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f"),
     MODELS["qwen"].decoder: (QWEN_REPO, 675509688, "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9"),
+    MODELS["fibo_bf16"].weights: (FIBO, 16452934194, "2a09866ff073cae9114f5fd93c0f530f84d41f74dc06e3d0c1372587bb3e9984"),
+    MODELS["edit_bf16"].weights: (FIBO, 16452934194, "028f6cf13af75840d7cc7346a5784fe55887c6b9299d173c8271161ba5ccf7d0"),
+    MODELS["ming_bf16"].weights: (MING, 12309858664, "a1c168101f77348673a22106e81c5e3247a14035c1ce4f90a166af394fcabb03"),
+    MODELS["turbo_bf16"].weights: (QWEN_REPO, 14230280616, "8b74237a7f505773e2c66726fa696444b4c704585c93a347cff9044937f7914a"),
+    MODELS["qwen_bf16"].weights: (QWEN_REPO, 14230280616, "89f4158d066cc33906a199fca85634f766892dd78f49b6698dabf187ac86c4bc"),
+    MODELS["ming01"].weights: (MING, 6175239953, "0d3f5bcc6d2cb830578ea6d0925b30b9fb66058bcb651cc8633e60760dceb1d0"),
+    MODELS["ming01"].encoder: (MING, 12813574339, "91de4cd0718bec1452b74ff3b0df0dfde280493dab384f0eb4007c18bf932ccd"),
+    MODELS["minimax"].weights: (MINIMAX, 12549794530, "517cc19b85348386f4df7c806dce80d839d0899e7cdaa3e1dbb09de964381dbb"),
+    MODELS["minimax"].encoder: (MINIMAX, 15687142551, "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6"),
+    MODELS["minimax"].decoder: (MINIMAX, 1168505312, "d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af"),
 }
 
 
@@ -82,6 +107,7 @@ def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cf
              lora="", strength=1., negative="", anchor_source="", anchor_target="",
              references=(), mask=None, interior=None, denoise=1., control=0.):
     model = MODELS[key]
+    key = recipe(key)
     steps = model.steps if steps is None else steps
     cfg = model.cfg if cfg is None else cfg
     if key == "turbo" and steps != model.steps:
@@ -139,7 +165,7 @@ def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cf
                 inputs["images.image_0"] = inputs.pop("images.image_1")
             pos = node("text", "MiniMaxH3ImageConditioning", **inputs, **dims)
             latent = ["text", 1]
-        elif key == "ming":
+        elif key in ("ming", "ming01"):
             pos = node("text", "TextEncodeMingImageEdit", **inputs)
             latent = node("latent", "EmptySD3LatentImage", **dims, batch_size=1)
         else:
@@ -203,7 +229,7 @@ class Installation:
         return missing
 
     def loras(self, key):
-        return sorted(p.name for p in (self.models / "loras" / key).glob("*.safetensors") if p.is_file())
+        return sorted(p.name for p in (self.models / "loras" / recipe(key)).glob("*.safetensors") if p.is_file())
 
 
 class Engine:

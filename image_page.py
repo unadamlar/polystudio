@@ -69,7 +69,7 @@ from PyQt6.QtWidgets import (
 )
 
 from image_catalog import Catalog
-from image_engine import FORCEEDIT, MODELS, UPSCALER, Engine, Installation
+from image_engine import FORCEEDIT, MODELS, UPSCALER, Engine, Installation, recipe
 from image_setup import (
     SetupTask,
     find_comfy,
@@ -425,20 +425,19 @@ class Images(QSplitter):
         self.new = button("New session", self.reset)
         side = QVBoxLayout(self.sidebar)
         side.setContentsMargins(0, 10, 0, 0)
-        side.addLayout(row(QLabel("Image sessions", objectName="blanktitle"), None, self.new))
+        side.addLayout(row(QLabel("Sessions", objectName="blanktitle"), None, self.new))
         self.session_type = QComboBox(accessibleName="Session type")
-        self.session_type.addItems(["All sessions", "Generations", "Saved setups"])
+        self.session_type.addItems(["All sessions", "Generations", "Saved setups", "Favorites"])
         self.groups = QComboBox(accessibleName="Session group")
         self.groups.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.groups.setMinimumWidth(90)
         self.session_type.currentIndexChanged.connect(self.filter_history)
         self.groups.currentIndexChanged.connect(self.filter_history)
-        side.addLayout(row(self.session_type, self.groups))
-        self.favorites = QCheckBox("Favorites only")
-        self.favorites.toggled.connect(self.filter_history)
+        side.addWidget(self.session_type)
+        side.addWidget(self.groups)
         self.back = button("Previous", self.previous, "linkbtn")
         self.back.setToolTip("Return to the result this edit started from.")
-        side.addLayout(row(self.favorites, None, self.back, button("Branches…", self.branches, "linkbtn")))
+        side.addLayout(row(self.back, None, button("Branches…", self.branches, "linkbtn")))
         side.addWidget(QLabel("Right-click to rename, group or delete.", wordWrap=True, objectName="muted"))
         side.addWidget(self.history)
 
@@ -515,7 +514,7 @@ class Images(QSplitter):
         form.addWidget(QFrame(objectName="rule"))
         self.all = button("Select all", self.select_all, "linkbtn")
         self.browse = button("Browse && download…", lambda: self.catalog())
-        form.addLayout(row(QLabel("Models", objectName="blanktitle"), None, self.browse, self.all))
+        form.addLayout(row(QLabel("Installed models", objectName="blanktitle"), None, self.browse, self.all))
         self.models = {}
         self.tuners = {}
         models = QVBoxLayout()
@@ -694,7 +693,8 @@ class Images(QSplitter):
                     break
         check()
         fit_dialog(dialog, 640, 620)
-        if dialog.exec():
+        accepted = dialog.exec()
+        if accepted:
             self.release()
             self.install = check()
             self.port = int(port.text()) if shared.isChecked() else 0
@@ -705,17 +705,20 @@ class Images(QSplitter):
             if not self.pictures:
                 self.display()
         dialog.deleteLater()
+        return accepted
 
     def catalog(self, key=None):
         dialog = Catalog(self, key or next(iter(self.selected()), "flux"))
         result = dialog.exec()
+        key = dialog.key
         dialog.deleteLater()
         if result == 2:
-            self.configure()
+            if self.configure():
+                self.catalog(key)
             return
         self.refresh_models()
-        if result and dialog.key in self.models and self.models[dialog.key].isEnabled():
-            self.models[dialog.key].setChecked(True)
+        if result and key in self.models and self.models[key].isEnabled():
+            self.models[key].setChecked(True)
         if not self.pictures:
             self.display()
 
@@ -724,28 +727,31 @@ class Images(QSplitter):
         for key, box in self.models.items():
             model = MODELS[key]
             missing = self.install.missing(key)
-            needs_image = key == "edit" and self.source.isNull()
+            box.setVisible(not problem and not missing)
+            self.tuners[key].setVisible(not problem and not missing)
+            if problem or missing:
+                box.setEnabled(False)
+                box.setChecked(False)
+                continue
+            family = recipe(key)
+            needs_image = family == "edit" and self.source.isNull()
             settings = self.tuning[key]
             steps, cfg = settings["steps"], settings["cfg"]
             lora = settings.get("lora")
-            label = model.name + ("  ·  Licence" if key == "minimax" else "")
+            label = MODELS[family].name + ("  ·  Licence" if key == "minimax" else "") + "\n" + model.release()
             if lora:
                 label += f"\n{adapter(lora)[0][:19]} · {settings['strength']:g}×"
             if settings.get("control"):
                 label += f"\nControlNet {settings['control']:g}"
             box.setText(label)
-            tools = "ControlNet" if key == "qwen" else "LoRA"
-            action = ("Setup…" if problem else "Details…" if missing and key == "minimax" else
-                      "Download…" if missing else "Add image…" if needs_image else
-                      f"{steps} step{'s' if steps != 1 else ''} · {tools}…")
+            tools = "ControlNet" if family == "qwen" else "LoRA"
+            action = "Add image…" if needs_image else f"{steps} step{'s' if steps != 1 else ''} · {tools}…"
             self.tuners[key].setText(action)
-            self.tuners[key].setVisible(not problem)
             self.tuners[key].setAccessibleName(f"{model.name}: {action}")
-            tip = f"Tune steps, guidance ({cfg:g}) and LoRA" + (" · Keep edges with ControlNet" if key == "qwen" else "")
-            self.tuners[key].setToolTip(action if problem or missing or needs_image else tip)
-            box.setToolTip("\n".join(["Missing files:" if missing else f"{steps} steps  ·  Guidance {cfg:g}",
-                                      *(missing or model.files())]))
-            box.setEnabled(not (problem or missing or needs_image))
+            tip = f"Tune steps, guidance ({cfg:g}) and LoRA" + (" · Keep edges with ControlNet" if family == "qwen" else "")
+            self.tuners[key].setToolTip(action if needs_image else tip)
+            box.setToolTip("\n".join([model.release(), f"{steps} steps  ·  Guidance {cfg:g}", *model.files()]))
+            box.setEnabled(not needs_image)
             if not box.isEnabled():
                 box.setChecked(False)
         if not self.selected():
@@ -762,7 +768,8 @@ class Images(QSplitter):
             return self.configure()
         if self.install.missing(key):
             return self.catalog(key)
-        if key == "edit" and self.source.isNull():
+        family = recipe(key)
+        if family == "edit" and self.source.isNull():
             self.choose()
             if not self.source.isNull():
                 self.models[key].setChecked(True)
@@ -770,14 +777,14 @@ class Images(QSplitter):
         model = MODELS[key]
         dialog = QDialog(self, windowTitle="Generation settings")
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(model.name, objectName="modelTitle"))
+        layout.addWidget(QLabel(f"{MODELS[family].name} · {model.release()}", objectName="modelTitle"))
         settings = self.tuning[key]
         steps = spin("Steps", 1, 100)
         steps.setValue(settings["steps"])
-        steps.setEnabled(key != "turbo")
+        steps.setEnabled(family != "turbo")
         layout.addLayout(row(QLabel("Steps", objectName="blanktitle"), None, steps))
         layout.addWidget(QLabel("Each step refines the image. More steps take longer and may not improve it."
-                                + (" This model has a fixed eight-step schedule." if key == "turbo" else ""),
+                                + (" This model has a fixed eight-step schedule." if family == "turbo" else ""),
                                 wordWrap=True, objectName="muted"))
         cfg = QDoubleSpinBox(objectName="imageSetting", accessibleName="Prompt guidance", decimals=1, singleStep=.5)
         cfg.setRange(1, 20)
@@ -790,7 +797,7 @@ class Images(QSplitter):
         layout.addLayout(row(QLabel("Negative prompt", objectName="caption"), negative))
         guide = QLabel("Raise guidance above 1 to use a negative prompt.", objectName="muted")
         layout.addWidget(guide)
-        if key == "qwen":
+        if family == "qwen":
             control = QDoubleSpinBox(accessibleName="ControlNet strength", decimals=2, singleStep=.1)
             control.setRange(0, 2)
             control.setSpecialValueText("Off")
@@ -800,7 +807,7 @@ class Images(QSplitter):
             layout.addWidget(QLabel("Guide the edit with the original outlines. Try 0.8. Requires the Union patch.",
                                     wordWrap=True, objectName="muted"))
         layout.addWidget(QFrame(objectName="rule"))
-        folder = self.install.models / "loras" / key
+        folder = self.install.models / "loras" / family
         lora = QComboBox(accessibleName="LoRA")
         lora.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         strength = QDoubleSpinBox(objectName="imageSetting", accessibleName="LoRA strength", decimals=2, singleStep=.1)
@@ -816,7 +823,7 @@ class Images(QSplitter):
 
         def explain():
             name = lora.currentData()
-            force = bool(name and name == FORCEEDIT.get(key))
+            force = bool(name and name == FORCEEDIT.get(family))
             preserve.setVisible(force)
             steps.setMinimum(2 if force and preserve.isChecked() else 1)
             guide.setVisible(cfg.value() <= 1)
@@ -873,7 +880,7 @@ class Images(QSplitter):
 
         def reset():
             steps.setValue(model.steps)
-            if key == "qwen":
+            if family == "qwen":
                 control.setValue(0)
             cfg.setValue(model.cfg)
             negative.clear()
@@ -886,13 +893,13 @@ class Images(QSplitter):
         fit_dialog(dialog, 495, 505)
         if dialog.exec():
             values = {"steps": steps.value(), "cfg": cfg.value()}
-            if key == "qwen" and control.value():
+            if family == "qwen" and control.value():
                 values["control"] = control.value()
             if negative.text().strip():
                 values["negative"] = negative.text().strip()
             if lora.currentData():
                 values.update(lora=lora.currentData(), strength=strength.value(), compare=compare.isChecked())
-                if lora.currentData() == FORCEEDIT.get(key):
+                if lora.currentData() == FORCEEDIT.get(family):
                     values["pab"] = preserve.isChecked()
             self.tuning[key] = values
             self.sweep = []
@@ -922,7 +929,7 @@ class Images(QSplitter):
             return ", ".join(map(str, unique)) if unique else f"{settings.get(field, 1):g}"
 
         steps = QLineEdit(values("steps"), accessibleName="Step values")
-        steps.setEnabled(key != "turbo")
+        steps.setEnabled(recipe(key) != "turbo")
         cfg = QLineEdit(values("cfg"), accessibleName="Guidance values")
         strength = QLineEdit(values("strength"), accessibleName="LoRA strength values")
         strength.setEnabled(bool(settings.get("lora")))
@@ -985,16 +992,16 @@ class Images(QSplitter):
             name = self.tuning[key].get("lora")
             if name and adapter(name)[3] and self.source.isNull():
                 blocked = f"Add an image or turn off {adapter(name)[0]} for {MODELS[key].name}."
-            elif name and not (self.install.models / "loras" / key / name).is_file():
+            elif name and not (self.install.models / "loras" / recipe(key) / name).is_file():
                 blocked = f"Missing LoRA for {MODELS[key].name}. Choose another or turn it off."
         w, h = self.dimensions()
         if masked and self.mask.size() != QSize(w, h):
             blocked = "Size changed. Repaint the mask or return to its original size."
         elif fits and (not self.batch or not files):
             blocked = "Choose a wider or taller canvas to extend the edges."
-        elif self.amount.value() < 100 and self.models["turbo"].isChecked():
+        elif self.amount.value() < 100 and any(recipe(k) == "turbo" for k in self.selected()):
             blocked = "Qwen Turbo needs 100% edit strength. Use regular Qwen for lower values."
-        elif self.models["qwen"].isChecked() and self.tuning["qwen"].get("control"):
+        elif any(self.tuning[k].get("control") for k in self.selected()):
             if self.source.isNull():
                 blocked = "Add an image or turn off ControlNet."
             elif self.install.missing("edges"):
@@ -1334,11 +1341,11 @@ class Images(QSplitter):
         for path, info in self.records.values():
             try:
                 setup = bool(info.get("name"))
-                if kind and setup != (kind == 2):
+                if kind in (1, 2) and setup != (kind == 2):
                     continue
                 if group is not None and info.get("group", "") != group:
                     continue
-                if self.favorites.isChecked() and not info.get("favorites"):
+                if kind == 3 and not info.get("favorites"):
                     continue
                 name = info.get("title") or info.get("name") or info.get("setup") or " ".join(info["prompt"].split())
                 count = len(info.get("results", {}))
@@ -1346,8 +1353,10 @@ class Images(QSplitter):
                 label += "  ·  " + info["date"]
                 if info.get("filename") and not (setup or info.get("title")):
                     name = info["filename"] + " · " + name
-                if "qwen" in info.get("models", []) and (control := info.get("tuning", {}).get("qwen", {}).get("control")):
-                    name = f"ControlNet {control:g} · {name}"
+                for key in info.get("models", []):
+                    if control := info.get("tuning", {}).get(key, {}).get("control"):
+                        name = f"ControlNet {control:g} · {name}"
+                        break
                 if info.get("favorites"):
                     name = "★ " + name
                 if info.get("group"):
@@ -1598,7 +1607,7 @@ class Images(QSplitter):
                                    for i in range(info.get("references", 0))]
                 if any(im.isNull() for im in self.references):
                     raise ValueError("A saved reference image is missing.")
-            if info.get("anchor") in FORCEEDIT:
+            if info.get("anchor") and recipe(info["anchor"]) in FORCEEDIT:
                 self.anchor = (info["anchor"], path.parent / "input.safetensors")
             self.parent_edit = info.get("parent")
             self.back.setEnabled(bool(self.parent_edit and self.parent_edit[0] in self.records))
@@ -1710,7 +1719,8 @@ class Images(QSplitter):
 
     def result_details(self, name):
         settings = result_settings(self.info, name)
-        text = f"Seed {self.result_seed(name)}  ·  {settings['steps']} steps  ·  Guidance {settings['cfg']:g}"
+        release = MODELS[name.partition("-")[0]].release()
+        text = f"{release}  ·  Seed {self.result_seed(name)}  ·  {settings['steps']} steps  ·  Guidance {settings['cfg']:g}"
         if settings.get("lora"):
             text += f"  ·  {adapter(settings['lora'])[0]} {settings['strength']:g}×"
             if settings["lora"] in FORCEEDIT.values():
@@ -1800,7 +1810,7 @@ class Images(QSplitter):
                 label = "Center crop"
             else:
                 label = "Original" if self.source.size() == QSize(w, h) else "Resized preview"
-            action = "Open viewer" if label == "Original" else "View original"
+            action = "View uncropped image" if label == "Center crop" else "Open viewer"
             self.guide.setText(f"{label}  ·  {w} × {h}  ·  {action}")
             self.guide.show()
         else:
@@ -1922,7 +1932,7 @@ class Images(QSplitter):
                 against.model().item(against.findData(key)).setEnabled(False)
             return True
 
-        details = QLabel(objectName="muted", alignment=Qt.AlignmentFlag.AlignCenter)
+        details = QLabel(objectName="muted", wordWrap=True, alignment=Qt.AlignmentFlag.AlignCenter)
         details.setVisible(bool(key))
         layout.addWidget(details)
         if compare:
@@ -1980,8 +1990,9 @@ class Images(QSplitter):
             self.tuning = defaults()
             self.tuning[model] = result_settings(self.info, key)
             if action == 4:
-                if model == "turbo":
-                    model = "qwen" if not self.install.missing("qwen") else "flux"
+                if recipe(model) == "turbo":
+                    regular = model.replace("turbo", "qwen")
+                    model = regular if not self.install.missing(regular) else "flux"
                 self.tuning[model].pop("pab", None)
             anchor = self.pictures[key].with_suffix(".safetensors")
             self.attach(canvas.image)
