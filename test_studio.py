@@ -391,7 +391,7 @@ class StudioTest(unittest.TestCase):
 
     def running(self):
         self.w.poll = lambda: None                      # keep the server state set here
-        self.w.srv = {"source": "app", "loaded": self.w.selected()[0], "label": "test"}
+        self.w.srv = {"source": "app", "loaded": self.w.selected()[0], "label": "test", "running": (1, 19999, "test")}
 
     def image_page(self):
         page = self.w.images
@@ -1320,6 +1320,16 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(self.w.save())
         self.assertEqual(original, first.read_bytes())
         self.assertEqual(M.by_flag(json.loads(second.read_text())["args"])["--prompt-batch"][-1], "2048")
+
+    def test_switch_model_only_when_a_model_is_running(self):
+        self.running()
+        self.w.srv["loaded"] = ROOT / "terminal" / "strata-other.json"
+        self.w.update_buttons()
+        self.assertEqual(self.w.start_btn.text(), "Switch model")
+        self.w.srv.update(running=None, health={"loaded": False})
+        self.w.update_buttons()
+        self.assertFalse(self.w.start_btn.isHidden())
+        self.assertEqual(self.w.start_btn.text(), "Start")
 
     def test_running_model_shows_restart_until_restarted(self):
         self.assertFalse(self.w.start_btn.isHidden())

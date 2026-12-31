@@ -2827,10 +2827,15 @@ class Manager(QWidget):
         busy = self.busy()
         installing = busy or self.downloading()            # updates and switches wait for installs too
         src, loaded = self.srv.get("source"), self.srv.get("loaded")
-        self.start_btn.setText("Start" if not src else "Restart" if p == loaded else "Switch model")
-        if src and p and p != loaded and loaded in self.cards[p].paths:
-            self.start_btn.setText("Switch runtime" if runtime(c) is not runtime(self.by_name(loaded.name)[1])
-                                   else "Switch configuration")
+        if not self.srv.get("running") or not loaded or not p:
+            action = "Start"
+        elif p == loaded:
+            action = "Restart"
+        elif loaded in self.cards[p].paths:
+            action = "Switch runtime" if runtime(c) is not runtime(self.by_name(loaded.name)[1]) else "Switch configuration"
+        else:
+            action = "Switch model"
+        self.start_btn.setText(action)
         issues = problems(c) if c else []
         show_stop = bool(src) and (self.pages.currentIndex() != 0 or p == loaded or not loaded or not c or bool(issues))
         self.start_btn.setVisible(not show_stop and not self.launching)
