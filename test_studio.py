@@ -46,11 +46,11 @@ app = QApplication.instance() or QApplication([])
 import connections as C  # noqa: E402
 import image_catalog
 import image_engine as images  # noqa: E402
-from image_page import combinations
-from image_tools import Canvas, blank, composite, extend
 import installer as I  # noqa: E402
 import llamacpp  # noqa: E402
 import manager as M  # noqa: E402
+from image_page import combinations
+from image_tools import Canvas, blank, composite, extend
 
 assert M.UNIT == "polystrata-test" and M.ROOT == ROOT
 Yes, No, Save = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No, QMessageBox.StandardButton.Save
@@ -645,6 +645,7 @@ class StudioTest(unittest.TestCase):
         with mock.patch.object(QDialog, "exec", return_value=2):
             p.inspect("flux-4")
         self.assertEqual(p.tuning["flux"], {"steps": 8, "cfg": 2})
+        self.assertEqual(p.amount.value(), 60)
         self.assertFalse(p.sweep)
         self.assertFalse(p.batch)
 

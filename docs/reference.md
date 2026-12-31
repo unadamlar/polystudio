@@ -160,6 +160,27 @@ The header tracks the current image and total count. With Qt WebSockets, Studio 
 
 The system Pictures folder contains `PolyStudio/` with a directory per batch or saved setup. Each contains `run.json` (including your prompt and settings), `input.png` for edits and a PNG per completed image. Cancellation keeps finished images. To remove an entry, move its directory out of `PolyStudio/` and reopen **Images**. Treat generation files as private: shared engines may also embed prompts in PNG metadata.
 
+### Editing an image
+
+- **Edit strength** starts at 100%, the model’s normal edit workflow. Lower values start from a partially noised copy of the input. Try 35–50% to refine a scene. Qwen Turbo’s fixed schedule requires 100%.
+- **Paint mask…** marks the editable area in pink. Paint, erase, undo or invert the selection. **Select similar color** follows connected pixels using OpenCV. **Select object** uses SlimSAM on the CPU. Click again to add to the selection, or invert it to edit the background. Clear and apply to remove a mask. Studio saves `mask.png` and copies every unselected pixel from the framed input after sampling. Choose the canvas size before painting.
+- **Extend edges** fits the image inside a new aspect ratio and generates the surrounding area. For example, switch a 4:3 image to **Wide**, enable **Extend edges**, and describe what continues beyond the frame. The center is preserved at the fitted size. Check the joins; a model can repeat objects or leave visible seams.
+- **References…** adds up to three more pictures. The original is image 1. Try “Keep the camera and geometry of image 1, using the materials and lighting of image 2.” The additional pictures are saved with the run and center-cropped to the output proportions for the model. Multiple references can increase memory use.
+- **Suggest prompt** uses the local Qwen3-VL 4B encoder shared with FLUX and Fibo. Write a goal first or leave the prompt blank for a remaster suggestion. Check the proposed wording before accepting.
+- **Keep edges · ControlNet** in regular Qwen Image 2.1’s generation settings uses the Union model patch with a Canny outline of the input. Try strength 0.8; zero turns it off. This guides the layout and can still change individual pixels. Use a mask for strict protection.
+
+**Browse & download…** lists SlimSAM (39 MB), the Qwen ControlNet patch (7.55 GB, requires regular Qwen separately) and the prompt assistant’s encoder. Selection uses your ComfyUI Python environment: Pillow and OpenCV for similar colors, Pillow, PyTorch and Transformers with SAM support for objects. No models are downloaded while editing. MiniMax is excluded from these tools and batch runs.
+
+### Batches, comparisons and history
+
+Drop or choose multiple images for separate runs with the same prompt, canvas, model settings and seed sequence. **Review…** lets you skip queued files after the first one. Each input gets its own history entry and run directory. Each is framed for the selected canvas; check aspect ratios first. A painted mask applies to a single file. Cancel stops the queue and keeps completed images.
+
+For **Compare settings…**, select one model and enter comma-separated values, for example `8, 12, 16` steps and `1, 2` guidance. With a LoRA selected you can also vary its strength. Studio renders 2–24 combinations with one seed, replacing the normal run count and paired baseline. Changing model selection or tuning clears the grid. **Edit this image** keeps that result’s actual settings.
+
+**Presets…** offers Faithful remaster, Photorealistic remake and HD texture upgrade when an image is attached. Named setups also appear here: apply their prompt, models, canvas, seed and tuning to the current input. To reopen a setup with its original input, mask and references, use **Saved & recent**.
+
+Choose **Favorite** in the result viewer. **Favorites only** shows runs containing starred results. **Previous** returns to the parent result of an edit. **Branches…** shows a thumbnail tree of saved results; open one and use **Edit this image** to try another direction. Keep run folders together with their original names for these links to work.
+
 ### Image adapters
 
 Open **steps · LoRA…** beside the model. A LoRA modifies the model’s style or editing behavior. Choose one adapter per model, set its strength, then click **Apply**. **Also generate without this LoRA** adds one base image per variation, keeping the seed, prompt and settings the same. Click either result for a direct comparison. The top-left selector also lets you compare with the original or another model. A negative prompt describes what to avoid and requires guidance above 1.
@@ -174,11 +195,13 @@ Open **steps · LoRA…** beside the model. A LoRA modifies the model’s style 
 
 Selecting **ForceEdit** enables **Protect unchanged areas across edits** in Studio’s private engine. Open a result and choose **Edit this image** to continue. Each variation has its own reference. Changing the model or canvas size, or adding a PNG directly, starts a new sequence. A large change such as relighting the whole scene can reset the reference automatically.
 
-Uncheck protection to use the LoRA alone, including on a shared engine. Older saved setups retain their LoRA-only settings. **Also generate without this LoRA** gives a baseline with both the adapter and protection off.
+Uncheck protection to use the LoRA alone, including on a shared engine. Protection requires a single reference at 100% strength without a mask or extended edges. Older saved setups retain their LoRA-only settings. **Also generate without this LoRA** gives a baseline with both the adapter and protection off.
 
 Studio uses the [ForceEdit fast preset](https://github.com/ming053l/ForceEdit/tree/1550ff24faa9a8536a7faddcaa7ea89b6e11117a/forceedit) with pixel passing. It blends the reference into the model input, estimates changed areas during the last two sampling steps and updates the reference after decoding. The mask is automatic and can miss subtle edits. Keep the `.safetensors` files next to their PNGs in each run folder: they contain image data used to resume or repeat a sequence after releasing GPU memory.
 
 ### Upscaling a result
+
+**Creative upscale…** prepares a new branch at up to 2× the size (maximum 2048 pixels per side), with a detail prompt and 35% edit strength. Adjust the setup before generating. This uses the image model and can change details. ForceEdit protection is off for this pass. For Qwen Turbo results, Studio selects regular Qwen if installed, otherwise FLUX when available.
 
 **Upscale 4×** in the image viewer uses [Real-ESRGAN x4plus](https://huggingface.co/Comfy-Org/Real-ESRGAN/tree/5fd49b7b278836f48af63ecd314d0f98ab336105). It requires `upscale_models/RealESRGAN_x4plus.safetensors` in the configured models folder. The upscaler processes the saved PNG in tiles. It estimates finer detail and may change textures. The `-4x.png` copy has four times the width and height. **View 4×** opens it in your system image viewer.
 

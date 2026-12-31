@@ -33,6 +33,10 @@ Open **Images → Browse & download…** to explore supported models, see what�
 
 Type a prompt and choose **Generate**. To edit, drop an image into the page or paste one into the prompt box, then describe what should change. Pick a **Canvas** preset or type the width and height in pixels. Check the crop in the preview.
 
+**Paint mask…** limits changes to a selection. **Extend edges** fills the extra space on a wider or taller canvas. **Edit strength** controls how far the model can move from the source. Try **Presets…** for remaster settings, or **Suggest prompt** for an editable suggestion from a local vision model. [Selection, ControlNet and references](docs/reference.md#editing-an-image)
+
+Drop several files for a batch. To guide a single edit with other pictures, use **References…** instead. **Compare settings…** makes a grid using the same seed. Mark a result as a **Favorite**, or open **Branches…** to continue from an earlier version.
+
 Select several models to compare them. **Runs per model** makes variations using the same sequence of seeds across models. Two models and three runs produce six images. **Select all** skips MiniMax. Click a model’s **steps** count to change how many times it refines the image, adjust prompt guidance or reset its defaults.
 
 Open **steps · LoRA…** to select a local style or editing adapter. Adjust its strength and enable **Also generate without this LoRA** to compare it against the same seed. To tell the model what to avoid, raise guidance above 1 and enter a negative prompt. [Adapter setup and examples](docs/reference.md#image-adapters)
@@ -41,7 +45,7 @@ If the canvas would crop your reference, **Fit full image** adjusts the dimensio
 
 For a series of edits with FLUX.3 Klein or Fibo Edit Turbo, select **ForceEdit** under **steps · LoRA…** and leave **Protect unchanged areas across edits** checked. Use **Edit this image** on the result you want to continue, keeping the same model and size. You can also continue from history.
 
-**Upscale 4×** uses Real-ESRGAN to save a larger PNG next to the selected result. It keeps the original and does not run the prompt again. Use **View 4×** to open the larger copy.
+**Creative upscale…** prepares a larger, low-strength edit that can invent new details. Review the prompt and choose **Generate**. **Upscale 4×** uses Real-ESRGAN to save a separate PNG without running the prompt again. Use **View 4×** to open the larger copy.
 
 **Save setup…** keeps a named starting point in the sidebar. Runs are saved automatically in **Pictures/PolyStudio**. Choose **Open folder** to find the PNGs.
 

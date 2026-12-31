@@ -131,7 +131,8 @@ def result_settings(info, name):
     settings.pop("compare", None)
     if info.get("grid"):
         index = int(name.removesuffix("-base").partition("-")[2] or 1) - 1
-        settings.update(info["grid"][index])
+        values = info["grid"][index]
+        settings.update({k: values[k] for k in ("steps", "cfg", "strength") if k in values})
     if name.endswith("-base"):
         settings.pop("lora", None)
         settings.pop("strength", None)
@@ -1178,6 +1179,8 @@ class Images(QSplitter):
         for path in sorted(self.store.glob("*/run.json"), reverse=True):
             try:
                 info = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(info, dict) or not isinstance(info.get("prompt"), str):
+                    continue
                 self.records[path.parent.name] = (path, info)
                 if self.favorites.isChecked() and not info.get("favorites"):
                     continue
@@ -1321,7 +1324,8 @@ class Images(QSplitter):
             source = read_image(path.parent / "input.png") if info["edit"] else QImage()
             if info["edit"] and source.isNull():
                 raise ValueError("The original image is missing.")
-            self.attach(source, clear=not info["edit"])
+            if not self.attach(source, clear=not info["edit"]):
+                return False
             if info["edit"]:
                 self.expand.setChecked(info.get("expand", False))
                 if info.get("mask"):
@@ -1682,6 +1686,7 @@ class Images(QSplitter):
             self.upscale(key, canvas.image.size())
         elif action in (2, 4):
             model = key.partition("-")[0]
+            amount = self.info.get("amount", 100)
             self.tuning = defaults()
             self.tuning[model] = result_settings(self.info, key)
             if action == 4:
@@ -1690,6 +1695,7 @@ class Images(QSplitter):
                 self.tuning[model].pop("pab", None)
             anchor = self.pictures[key].with_suffix(".safetensors")
             self.attach(canvas.image)
+            self.amount.setValue(amount)
             self.parent_edit = [anchor.parent.name, key]
             self.back.setEnabled(True)
             if self.tuning[model].get("pab"):
