@@ -5,15 +5,17 @@ import threading
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtWidgets import (
     QDialog,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
-    QListWidget,
     QProgressBar,
     QPushButton,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -21,6 +23,7 @@ from PyQt6.QtWidgets import (
 from image_engine import EXTRAS, FILES, FLUX, MODELS, SLIM, UNION, recipe
 from image_tools import fit_dialog
 from installer import HF, Background, download
+from look import GREEN, GREY
 
 NOTES = {
     "flux": "Create or edit. Shares its prompt encoder and decoder with both Fibo models.",
@@ -105,17 +108,26 @@ class Catalog(QDialog):
         self.stop = threading.Event()
         self.progress.connect(self.show_progress)
         layout = QHBoxLayout(self)
+        layout.setSpacing(16)
         fit_dialog(self, 880, 600)
         browser = QVBoxLayout()
-        layout.addLayout(browser)
+        browser.setSpacing(6)
+        layout.addLayout(browser, 9)
         self.search = QLineEdit(placeholderText="Find model, quant or publisher", clearButtonEnabled=True)
         self.search.textChanged.connect(self.filter_models)
         browser.addWidget(self.search)
-        self.list = QListWidget(objectName="imageHistory", accessibleName="Supported image models")
-        self.list.setMinimumWidth(272)
+        self.list = QTreeWidget(rootIsDecorated=False, accessibleName="Supported image models")
+        self.list.setHeaderLabels(["Model or tool", "Format", "Download"])
+        header = self.list.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        end = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        self.list.headerItem().setTextAlignment(2, end)
         browser.addWidget(self.list)
         right = QVBoxLayout()
-        layout.addLayout(right, 1)
+        right.setSpacing(6)
+        layout.addLayout(right, 11)
         self.empty = QLabel("No matching models or tools.", objectName="muted")
         self.empty.hide()
         right.addWidget(self.empty, 1)
@@ -129,8 +141,9 @@ class Catalog(QDialog):
         self.location = QLabel(wordWrap=True, objectName="muted", textFormat=Qt.TextFormat.PlainText)
         self.link = QPushButton("View on Hugging Face ↗", objectName="linkbtn")
         self.link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.url)))
-        for w in (self.title, self.note, self.files, self.location, self.link):
+        for w in (self.title, self.note, self.files, self.location):
             detail.addWidget(w)
+        detail.addWidget(self.link, alignment=Qt.AlignmentFlag.AlignLeft)
         detail.addStretch()
         self.status = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         self.bar = QProgressBar()
@@ -147,35 +160,49 @@ class Catalog(QDialog):
         actions.addWidget(self.close_button)
         actions.addWidget(self.action)
         self.close_button.setDefault(True)
-        self.list.addItems(list(TITLES.values()))
-        self.list.currentRowChanged.connect(self.refresh)
-        self.list.setCurrentRow(list(TITLES).index(key))
+        self.rows = {}
+        order = {name: i for i, name in enumerate(TITLES)}
+        for name in sorted(TITLES, key=lambda k: order[recipe(k)]):
+            title = TITLES[recipe(name)]
+            model = MODELS.get(name)
+            item = QTreeWidgetItem(self.list, [title, model.precision() if model else ""])
+            item.setData(0, Qt.ItemDataRole.UserRole, name)
+            item.setToolTip(0, f"{title}\n{model.release()}" if model else title)
+            item.setForeground(1, QColor(GREY))
+            item.setTextAlignment(2, end)
+            self.rows[name] = item
+        self.list.setCurrentItem(self.rows[key])
+        self.refresh()
+        self.list.currentItemChanged.connect(self.show_details)
 
     def filter_models(self):
         words = self.search.text().lower().split()
         first = None
-        for i in range(self.list.count()):
-            item = self.list.item(i)
-            match = all(word in item.text().lower() for word in words)
+        for item in self.rows.values():
+            text = (item.toolTip(0) + " " + item.toolTip(2)).lower()
+            match = all(word in text for word in words)
             item.setHidden(not match)
             if match and first is None:
-                first = i
+                first = item
         self.empty.setVisible(first is None)
         self.details.setVisible(first is not None)
         self.action.setVisible(first is not None)
         self.check.setVisible(first is not None and not self.missing)
         if first is not None and self.list.currentItem().isHidden():
-            self.list.setCurrentRow(first)
+            self.list.setCurrentItem(first)
 
     def refresh(self):
-        for i, (key, title) in enumerate(TITLES.items()):
+        for key, item in self.rows.items():
             missing = self.install.missing(key)
             state = "Installed" if not missing else "Manual" if key == "minimax" else gb(
-                sum(remaining(self.install.models, n) for n in missing)) + " to download"
-            if key in MODELS:
-                title = MODELS[recipe(key)].name + "\n" + MODELS[key].release()
-            self.list.item(i).setText(title + "\n" + state)
-        self.key = key = list(TITLES)[self.list.currentRow()]
+                sum(remaining(self.install.models, n) for n in missing))
+            item.setText(2, state)
+            item.setToolTip(2, state + " to download" if missing and key != "minimax" else state)
+            item.setForeground(2, QColor(GREY if missing else GREEN))
+        self.show_details()
+
+    def show_details(self):
+        self.key = key = self.list.currentItem().data(0, Qt.ItemDataRole.UserRole)
         self.title.setText(TITLES[recipe(key)])
         if key in EXTRAS:
             names = EXTRAS[key][1]

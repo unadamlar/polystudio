@@ -27,10 +27,12 @@ class Model:
         return (f"diffusion_models/{self.weights}.safetensors", f"text_encoders/{self.encoder}.safetensors",
                 f"vae/{self.decoder}.safetensors")
 
+    def precision(self):
+        return "BF16" if self.weights.endswith("_bf16") else "W4A8 pruned" if self.kind == "minimax" else "INT8 ConvRot"
+
     def release(self):
-        precision = "BF16" if self.weights.endswith("_bf16") else "W4A8 pruned" if self.kind == "minimax" else "INT8 ConvRot"
         repo, _ = FILES[self.weights][0]
-        return f"{precision} · {repo.split('/')[0]}"
+        return f"{self.precision()} · {repo.split('/')[0]}"
 
 
 def recipe(key):
