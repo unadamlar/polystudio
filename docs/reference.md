@@ -180,7 +180,9 @@ In the prompt, **Enter** generates and **Shift+Enter** adds a line. Each generat
 
 ### Batches, comparisons and history
 
-Drop or choose multiple images for separate runs with the same prompt, canvas, model settings and seed sequence. **Review…** lists dimensions and reasons for skipping files. You can remove queued files after the first one. Studio skips unreadable files, unsupported aspect ratios and, with **Extend edges**, images that already fit. Hover over the final skip count for details. Each processed input gets its own history entry and run directory. The viewer stays on the file you opened as the queue advances. A painted mask applies to a single file. Cancel stops the queue and keeps completed images.
+Drop or choose multiple images for separate runs with the same prompt, canvas, model settings and seed sequence. **Review…** lists dimensions and reasons for skipping files. You can remove queued files after the first one. Studio skips unreadable files, unsupported aspect ratios and, with **Extend edges**, images that already fit. Hover over the final skip count for details. Each processed input gets its own history entry and run directory. The viewer stays on the file you opened as the queue advances. A painted mask applies to a single file.
+
+Press **Enter** or **Queue** during generation to add another prompt or batch. **Sessions** shows the running submission and the order of those waiting. **Cancel current** stops the rest of that submission, keeps completed images and starts the next one. Right-click a waiting session and choose **Remove from queue** to skip it. Closing Studio cancels all remaining work.
 
 For **Compare settings…**, select one model and enter comma-separated values, for example `8, 12, 16` steps and `1, 2` guidance. With a LoRA selected you can also vary its strength. Studio renders 2–24 combinations with one seed, replacing the normal run count and paired baseline. Use **Edit grid** to change the values or **Clear grid** to return to regular runs. Changing model selection or tuning clears the grid. **Edit this image** keeps that result’s actual settings.
 

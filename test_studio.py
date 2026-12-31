@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -32,7 +33,7 @@ sys.path.insert(0, str(HERE))
 
 from PyQt6.QtCore import QPoint, QPointF, Qt, QTimer  # noqa: E402
 from PyQt6.QtGui import QContextMenuEvent, QImage, QWheelEvent  # noqa: E402
-from PyQt6.QtTest import QTest  # noqa: E402
+from PyQt6.QtTest import QSignalSpy, QTest  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
     QApplication,
     QDialog,
@@ -605,6 +606,105 @@ class StudioTest(unittest.TestCase):
         p.reset()
         p.restore(p.history.item(0))
         self.assertEqual(list(p.pictures), ["flux"])
+
+    def test_image_queue_keeps_browsing_and_new_edits_separate_from_running_batch(self):
+        p = self.image_page()
+        p.stream = mock.Mock()
+        p.engine = mock.Mock(process=None, shared=False)
+        p.engine.start.return_value = None
+        p.engine.upload.side_effect = lambda data: data
+        started, resume = threading.Event(), threading.Event()
+        finished = QSignalSpy(p.finished)
+
+        def render(key, prompt, w, h, seed, source, cancelled, **settings):
+            started.set()
+            if not resume.wait(5):
+                raise TimeoutError
+            return source, 1.
+
+        p.engine.render.side_effect = render
+        paths = []
+        for color in ("red", "green", "blue"):
+            image = QImage(256, 256, QImage.Format.Format_RGB32)
+            image.fill(getattr(Qt.GlobalColor, color))
+            paths.append(str(p.store / f"{color}.png"))
+            image.save(paths[-1])
+        p.load_files(paths[:2])
+        p.set_size(256, 256)
+        p.prompt.setPlainText("First")
+        p.seed.setText("13")
+        p.go.click()
+        first = p.current
+        try:
+            end = time.monotonic() + 5
+            while not started.is_set() and time.monotonic() < end:
+                QTest.qWait(10)
+            self.assertTrue(started.is_set())
+            self.assertTrue(p.history.isEnabled() and p.prompt.isEnabled() and p.browse.isEnabled())
+            self.assertFalse(p.setup.isEnabled() or p.suggest.isEnabled())
+            p.new.click()
+            p.load_files(paths[2:])
+            p.set_size(256, 256)
+            p.prompt.setPlainText("Second")
+            p.runs.setValue(2)
+            p.seed.setText("47")
+            p.tuning["flux"]["steps"] = 7
+            self.assertEqual(p.go.text(), "Queue 2 images")
+            QTest.keyClick(p.prompt, Qt.Key.Key_Return)
+            p.tuning["flux"]["steps"] = 9
+            p.prompt.setPlainText("Third")
+            p.runs.setValue(1)
+            p.go.click()
+            self.assertIn("Queued #2", p.history.item(0).text())
+            self.assertIn("2 queued", p.activity.text())
+            self.assertEqual(p.engine.start.call_count, 1)
+            p.history.itemClicked.emit(p.history.item(2))
+            self.assertEqual(p.current, first)
+            p.prompt.setPlainText("Unsubmitted draft")
+            p.change_session(first / "run.json", "title", "Renamed")
+            with mock.patch.object(QMessageBox, "exec", return_value=Yes) as confirm:
+                p.delete_session(first / "run.json")
+                p.delete_session(p.history.item(0).data(Qt.ItemDataRole.UserRole))
+                confirm.assert_not_called()
+        finally:
+            resume.set()
+        self.assertTrue(finished.wait(5000))
+        self.assertFalse(p.active)
+        self.assertEqual(p.current, first)
+        self.assertEqual(p.prompt.toPlainText(), "Unsubmitted draft")
+        self.assertEqual(p.pictures, {"flux": first / "flux.png"})
+        self.assertEqual(json.loads((first / "run.json").read_text())["title"], "Renamed")
+        calls = p.engine.render.call_args_list
+        self.assertEqual([(c.args[1], c.args[4]) for c in calls],
+                         [("First", 13), ("First", 13), ("Second", 47), ("Second", 48), ("Third", 47)])
+        self.assertEqual([c.kwargs["steps"] for c in calls[2:]], [7, 7, 9])
+        for path, info in p.records.values():
+            self.assertEqual(len(info["results"]), 2 if info["prompt"] == "Second" else 1)
+            self.assertEqual((path.parent / "flux.png").read_bytes(), (p.store / info["filename"]).read_bytes())
+
+    def test_image_queue_skips_removed_cancelled_and_failed_runs_and_stops_on_close(self):
+        p = self.image_page()
+        p.stream = mock.Mock()
+        p.engine = mock.Mock(process=None, shared=False)
+        p.background.run = mock.Mock()
+        finished = QSignalSpy(p.finished)
+        for prompt in ("Cancel", "Remove", "Fail", "Last", "Never"):
+            p.prompt.setPlainText(prompt)
+            p.go.click()
+        p.unqueue(p.pending[0])
+        p.stop.click()
+        p.background.run.call_args.args[1](InterruptedError())
+        self.assertEqual(p.running.info["prompt"], "Fail")
+        self.assertFalse(p.cancelled.is_set())
+        p.background.run.call_args.args[1](OSError("Engine stopped"))
+        self.assertEqual(p.running.info["prompt"], "Last")
+        self.assertEqual(len(finished), 0)
+        self.w.close()
+        self.assertTrue(p.cancelled.is_set())
+        p.background.run.call_args.args[1](InterruptedError())
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(p.background.run.call_count, 3)
+        self.assertFalse(p.active)
 
     def test_repeat_edits_keep_matching_seeds_canvas_and_tuning_in_history(self):
         p = self.image_page()

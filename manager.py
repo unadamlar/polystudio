@@ -3952,9 +3952,10 @@ class Manager(QWidget):
         if self.images.active:
             e.ignore()
             self.pages.setCurrentWidget(self.images)
-            if QMessageBox.question(self, "Images", "Cancel image generation and close Studio?") == QMessageBox.StandardButton.Yes:
+            question = "Cancel current and queued image work and close Studio?"
+            if QMessageBox.question(self, "Images", question) == QMessageBox.StandardButton.Yes:
                 if self.images.active:
-                    self.images.cancel()
+                    self.images.cancel(all_runs=True)
                     self.images.finished.connect(self.close, Qt.ConnectionType.SingleShotConnection)
                 else:
                     QTimer.singleShot(0, self.close)

@@ -6,6 +6,8 @@ import secrets
 import shutil
 import threading
 import time
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime
 from itertools import product
 from pathlib import Path
@@ -374,6 +376,17 @@ def input_size(path):
     return size
 
 
+@dataclass(eq=False)
+class Generation:
+    folder: Path
+    info: dict
+    source: QImage
+    mask: QImage
+    references: list
+    batch: list
+    skipped: list
+
+
 class Images(QSplitter):
     finished = pyqtSignal()
 
@@ -386,6 +399,10 @@ class Images(QSplitter):
         self.idle = QTimer(self, singleShot=True, interval=180_000, timeout=self.release)
         self.clock = QTimer(self, interval=500, timeout=self.tick)
         self.active = False
+        self.running = None
+        self.pending = []
+        self.upscaling = None
+        self.outcomes = {}
         self.stream = None
         self.source = QImage()
         self.mask = QImage()
@@ -538,6 +555,10 @@ class Images(QSplitter):
         self.message.setContentsMargins(20, 0, 20, 0)
         self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         form_box.addWidget(self.message)
+        self.activity = QLabel(objectName="muted", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.activity.setContentsMargins(20, 0, 20, 0)
+        self.activity.hide()
+        form_box.addWidget(self.activity)
         self.progress_bar = QProgressBar(textVisible=False)
         self.progress_bar.setFixedHeight(5)
         self.progress_bar.hide()
@@ -587,6 +608,8 @@ class Images(QSplitter):
             QTimer.singleShot(0, self.prompt.setFocus)
 
     def configure(self):
+        if self.active:
+            return False
         dialog = QDialog(self, windowTitle="Local image setup")
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel("ComfyUI", objectName="blanktitle"))
@@ -759,7 +782,7 @@ class Images(QSplitter):
                 if box.isEnabled() and key != "minimax":
                     box.setChecked(True)
                     break
-        if not self.engine.process:
+        if not self.active and not self.engine.process:
             self.state.setText("Setup needed" if problem else self.ready_text())
         self.update_action()
 
@@ -966,9 +989,11 @@ class Images(QSplitter):
             if box.isEnabled() and key != "minimax":
                 box.setChecked(select)
 
-    def update_action(self):
-        if self.active:
-            return
+    def update_action(self, *, editing=True):
+        if editing:
+            self.follow_batch = False
+        if not self.active:
+            self.activity.hide()
         self.percent.setText(f"{self.amount.value()}%")
         masked = not self.mask.isNull()
         self.paint.setText("Edit mask…" if masked else "Paint mask…")
@@ -1020,7 +1045,8 @@ class Images(QSplitter):
         self.all.setText("Clear" if available and all(box.isChecked() for box in available) else "Select all")
         self.all.setEnabled(bool(available))
         total = count * files
-        self.go.setText(f"Generate {total} images" if total > 1 else "Generate")
+        verb = "Queue" if self.active else "Generate"
+        self.go.setText(f"{verb} {total} images" if total > 1 else verb)
         valid = not self.seed.text() or (self.seed.text().isdecimal() and self.seed.hasAcceptableInput())
         ratio = .25 <= w / h <= 4
         continuing = self.anchor and self.anchor[0] in self.selected() and self.tuning[self.anchor[0]].get("pab")
@@ -1028,7 +1054,8 @@ class Images(QSplitter):
         missing_anchor = continuing and not restart and not self.anchor[1].is_file()
         if missing_anchor:
             blocked = "ForceEdit reference missing. Add the PNG again to start a new sequence."
-        self.go.setEnabled(bool(n and text and valid and ratio and not blocked))
+        cancelling = self.active and self.cancelled.is_set()
+        self.go.setEnabled(bool(n and text and valid and ratio and not blocked and not cancelling))
         self.save.setEnabled(text and valid and ratio and not missing_anchor and not self.batch)
         self.message.setToolTip("")
         self.message.setText("Use a seed from 0 to 2147483647." if not valid else
@@ -1064,7 +1091,7 @@ class Images(QSplitter):
         self.load_files(paths)
 
     def load_files(self, paths):
-        if not paths or self.active:
+        if not paths:
             return
         for i, path in enumerate(paths):
             image = read_image(path)
@@ -1076,12 +1103,14 @@ class Images(QSplitter):
                 return
         QMessageBox.warning(self, "Add image", "Choose a readable image between 1:4 and 4:1.")
 
-    def batch_problem(self, size):
+    def batch_problem(self, size, canvas=None, expand=None):
         if size.isEmpty():
             return "Unreadable image"
         if not .25 <= size.width() / size.height() <= 4:
             return "Unsupported aspect ratio"
-        if self.expand.isChecked() and self.dimensions() == proportional_size(size, self.wide.value()):
+        if expand is None:
+            expand, canvas = self.expand.isChecked(), self.dimensions()
+        if expand and canvas == proportional_size(size, canvas[0]):
             return "Already fits the canvas"
         return ""
 
@@ -1161,6 +1190,8 @@ class Images(QSplitter):
         dialog.deleteLater()
 
     def suggest_prompt(self):
+        if self.active:
+            return
         if self.install.missing("assistant"):
             self.catalog("assistant")
             return
@@ -1182,7 +1213,7 @@ class Images(QSplitter):
                     self.prompt.setPlainText(text.strip())
                 self.update_action()
             self.message.setVisible(bool(self.message.text()))
-            self.finished.emit()
+            self.next_generation()
 
         def ready(error):
             if error or self.cancelled.is_set():
@@ -1195,7 +1226,7 @@ class Images(QSplitter):
 
     def dragEnterEvent(self, event):
         data = event.mimeData()
-        if not self.active and (data.hasImage() or (data.hasUrls() and data.urls()[0].isLocalFile())):
+        if data.hasImage() or (data.hasUrls() and data.urls()[0].isLocalFile()):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
@@ -1246,8 +1277,6 @@ class Images(QSplitter):
             self.display()
 
     def attach(self, image, clear=False):
-        if self.active:
-            return
         if not clear:
             try:
                 if image.isNull():
@@ -1307,6 +1336,11 @@ class Images(QSplitter):
         except OSError as error:
             QMessageBox.warning(self, "Open folder", str(error))
 
+    def generation(self, folder):
+        if self.running and self.running.folder == folder:
+            return self.running
+        return next((run for run in self.pending if run.folder == folder), None)
+
     def load_history(self):
         self.records = {}
         groups = set()
@@ -1338,6 +1372,7 @@ class Images(QSplitter):
         self.history.clear()
         kind = self.session_type.currentIndex()
         group = self.groups.currentData()
+        queued = {run.folder: i for i, run in enumerate(self.pending, 1)}
         for path, info in self.records.values():
             try:
                 setup = bool(info.get("name"))
@@ -1350,6 +1385,12 @@ class Images(QSplitter):
                 name = info.get("title") or info.get("name") or info.get("setup") or " ".join(info["prompt"].split())
                 count = len(info.get("results", {}))
                 label = "Saved setup" if setup else f"{count} image" + ("s" if count != 1 else "")
+                if self.running and path.parent == self.running.folder:
+                    label = "Running"
+                elif path.parent in queued:
+                    label = f"Queued #{queued[path.parent]}"
+                elif path.parent in self.outcomes:
+                    label = self.outcomes[path.parent][0] + "  ·  " + label
                 label += "  ·  " + info["date"]
                 if info.get("filename") and not (setup or info.get("title")):
                     name = info["filename"] + " · " + name
@@ -1364,7 +1405,10 @@ class Images(QSplitter):
                 item = QListWidgetItem(name[:75] + "\n" + label)
                 item.setData(Qt.ItemDataRole.UserRole, path)
                 models = ", ".join(MODELS[k].name for k in info.get("models", []) if k in MODELS)
-                item.setToolTip(f"{label}\n{models}\n{info['prompt'][:500]}")
+                tip = f"{label}\n{models}\n{info['prompt'][:500]}"
+                if path.parent in self.outcomes:
+                    tip += "\n" + self.outcomes[path.parent][1]
+                item.setToolTip(tip)
                 self.history.addItem(item)
                 if self.current == path.parent:
                     self.history.setCurrentItem(item)
@@ -1373,7 +1417,7 @@ class Images(QSplitter):
 
     def session_menu(self, pos):
         item = self.history.itemAt(pos)
-        if not item or self.active:
+        if not item:
             return
         path = item.data(Qt.ItemDataRole.UserRole)
         _, info = self.records[path.parent.name]
@@ -1406,9 +1450,22 @@ class Images(QSplitter):
             action.setCheckable(True)
             action.setChecked(info.get("group", "") == group)
         menu.addSeparator()
-        menu.addAction("Delete from disk…", lambda: self.delete_session(path))
+        run = self.generation(path.parent)
+        if run and run is not self.running:
+            menu.addAction("Remove from queue", lambda: self.unqueue(run))
+        menu.addAction("Delete from disk…", lambda: self.delete_session(path)).setEnabled(
+            not run and path.parent != self.upscaling)
         menu.exec(self.history.viewport().mapToGlobal(pos))
         menu.deleteLater()
+
+    def unqueue(self, run):
+        if run in self.pending:
+            self.pending.remove(run)
+            self.outcomes[run.folder] = ("Cancelled", "Removed from queue")
+            self.filter_history()
+            self.tick()
+            if self.current == run.folder:
+                self.display()
 
     def change_session(self, path, field, value):
         try:
@@ -1418,6 +1475,8 @@ class Images(QSplitter):
         except (OSError, ValueError, TypeError) as error:
             QMessageBox.warning(self, "Update session", str(error))
             return
+        if run := self.generation(path.parent):
+            run.info[field] = value
         if self.current == path.parent:
             self.info[field] = value
             if field == "name":
@@ -1426,7 +1485,7 @@ class Images(QSplitter):
 
     def delete_session(self, path):
         folder = path.parent
-        if self.active or folder.name not in self.records or folder.parent != self.store:
+        if self.generation(folder) or self.upscaling == folder or folder.name not in self.records or folder.parent != self.store:
             return
         if self.anchor and self.anchor[1].parent == folder and folder != self.current:
             QMessageBox.information(self, "Delete session", "This edit needs the session’s ForceEdit data. Start a new session first.")
@@ -1592,7 +1651,8 @@ class Images(QSplitter):
     def restore(self, item):
         path = item if isinstance(item, Path) else item.data(Qt.ItemDataRole.UserRole)
         try:
-            info = json.loads(path.read_text(encoding="utf-8"))
+            run = self.generation(path.parent)
+            info = run.info if run else json.loads(path.read_text(encoding="utf-8"))
             source = read_image(path.parent / "input.png") if info["edit"] else QImage()
             if info["edit"] and source.isNull():
                 raise ValueError("The original image is missing.")
@@ -1625,13 +1685,11 @@ class Images(QSplitter):
         if ok and name.strip() and self.snapshot(name.strip()):
             self.setup_name = name.strip()
 
-    def snapshot(self, name="", *, batch_seed=None):
-        now = datetime.now()
-        folder = self.store / now.strftime("%Y%m%d-%H%M%S-%f")
-        seed = batch_seed if batch_seed is not None else self.seed.text() or ("" if name else secrets.randbelow(2**31))
-        info = {"name": name, "setup": self.setup_name, "date": now.strftime("%d %b  %H:%M"),
+    def snapshot(self, name=""):
+        seed = self.seed.text() or ("" if name else secrets.randbelow(2**31))
+        info = {"name": name, "setup": self.setup_name,
                 "prompt": self.prompt.toPlainText(), "models": self.selected(),
-                "size": self.dimensions(), "runs": self.runs.value(), "tuning": self.tuning.copy(),
+                "size": self.dimensions(), "runs": self.runs.value(), "tuning": deepcopy(self.tuning),
                 "seed": seed, "edit": not self.source.isNull(), "results": {}}
         group = self.groups.currentData()
         if group is None:
@@ -1640,52 +1698,61 @@ class Images(QSplitter):
         if group:
             info["group"] = group
         if self.sweep:
-            info.update(grid=self.sweep, runs=len(self.sweep))
+            info.update(grid=deepcopy(self.sweep), runs=len(self.sweep))
         if self.filename:
             info["filename"] = self.filename
         if self.parent_edit:
             info["parent"] = self.parent_edit
+        if info["edit"]:
+            info.update(amount=self.amount.value(), expand=self.expand.isChecked(),
+                        mask=not self.mask.isNull(), references=len(self.references))
+        if (self.anchor and self.anchor[0] in info["models"] and self.tuning[self.anchor[0]].get("pab")
+                and self.source.size() == QSize(*info["size"])):
+            info["anchor"] = self.anchor[0]
         try:
-            folder.mkdir(parents=True)
-            if info["edit"] and not self.source.save(str(folder / "input.png")):
-                raise OSError("Couldn’t save the reference image.")
-            if info["edit"]:
-                info.update(amount=self.amount.value(), expand=self.expand.isChecked(),
-                            mask=not self.mask.isNull(), references=len(self.references))
-                if info["mask"] and not self.mask.save(str(folder / "mask.png")):
-                    raise OSError("Couldn’t save the mask.")
-                for i, image in enumerate(self.references):
-                    if not image.save(str(folder / f"reference-{i}.png")):
-                        raise OSError("Couldn’t save an extra reference.")
-            if (self.anchor and self.anchor[0] in info["models"] and self.tuning[self.anchor[0]].get("pab")
-                    and self.source.size() == QSize(*info["size"])):
-                info["anchor"] = self.anchor[0]
-                shutil.copyfile(self.anchor[1], folder / "input.safetensors")
-            (folder / "run.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+            folder = self.save_input(info, self.source, self.mask, self.references)
         except OSError as error:
             QMessageBox.warning(self, "Save images", str(error))
             return None
         self.load_history()
         return folder, info
 
-    def result_title(self, name):
+    def save_input(self, info, source, mask, references):
+        now = datetime.now()
+        folder = self.store / now.strftime("%Y%m%d-%H%M%S-%f")
+        info["date"] = now.strftime("%d %b  %H:%M")
+        folder.mkdir(parents=True)
+        if info["edit"] and not source.save(str(folder / "input.png")):
+            raise OSError("Couldn’t save the reference image.")
+        if info.get("mask") and not mask.save(str(folder / "mask.png")):
+            raise OSError("Couldn’t save the mask.")
+        for i, image in enumerate(references):
+            if not image.save(str(folder / f"reference-{i}.png")):
+                raise OSError("Couldn’t save an extra reference.")
+        if info.get("anchor"):
+            shutil.copyfile(self.anchor[1], folder / "input.safetensors")
+        self.write_info(folder / "run.json", info)
+        return folder
+
+    def result_title(self, name, info=None):
+        info = self.info if info is None else info
         key, _, run = name.removesuffix("-base").partition("-")
         title = MODELS[key].name
-        if name in self.info.get("favorites", []):
+        if name in info.get("favorites", []):
             title = "★ " + title
-        if self.info.get("grid"):
-            settings = result_settings(self.info, name)
+        if info.get("grid"):
+            settings = result_settings(info, name)
             title += f"  ·  {settings['steps']} steps · Guidance {settings['cfg']:g}"
             if settings.get("lora"):
                 title += f" · LoRA {settings['strength']:g}×"
             return title
-        if self.info.get("runs", 1) > 1:
+        if info.get("runs", 1) > 1:
             title += f"  ·  Run {run or 1}"
         if name.endswith("-base"):
             title += "  ·  Base"
-        elif self.info.get("tuning", {}).get(key, {}).get("pab"):
+        elif info.get("tuning", {}).get(key, {}).get("pab"):
             title += "  ·  ForceEdit"
-        elif self.info.get("tuning", {}).get(key, {}).get("lora"):
+        elif info.get("tuning", {}).get(key, {}).get("lora"):
             title += "  ·  LoRA"
         return title
 
@@ -1696,16 +1763,13 @@ class Images(QSplitter):
         if not out.open(QIODevice.OpenModeFlag.WriteOnly) or out.write(data) != len(data) or not out.commit():
             raise OSError(out.errorString())
 
-    def save_results(self):
-        self.write_info(self.current / "run.json", self.info)
-
     def toggle_favorite(self, name):
         favorites = set(self.info.get("favorites", []))
         favorites.symmetric_difference_update([name])
         previous = self.info.get("favorites", [])
         self.info["favorites"] = sorted(favorites)
         try:
-            self.save_results()
+            self.write_info(self.current / "run.json", self.info)
         except OSError as error:
             self.info["favorites"] = previous
             QMessageBox.warning(self, "Favorite", str(error))
@@ -1777,7 +1841,7 @@ class Images(QSplitter):
             columns = 1
         if columns != self.columns or regroup:
             self.columns = columns
-            names = list(self.tiles) if self.active else self.ordered(self.tiles)
+            names = list(self.tiles) if self.running and self.current == self.running.folder else self.ordered(self.tiles)
             for i, name in enumerate(names):
                 self.grid.addWidget(self.tiles[name], i // columns, i % columns)
 
@@ -1817,8 +1881,8 @@ class Images(QSplitter):
             empty = QWidget()
             col = QVBoxLayout(empty)
             col.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            if self.active:
-                col.addWidget(QLabel("Generating…", objectName="blanktitle"))
+            if run := self.generation(self.current):
+                col.addWidget(QLabel("Generating…" if run is self.running else "Queued", objectName="blanktitle"))
             elif self.install.problem():
                 col.addWidget(QLabel("Set up local generation", objectName="blanktitle"))
                 col.addWidget(QLabel("Find or install ComfyUI and choose a models folder.", objectName="muted"))
@@ -1841,7 +1905,7 @@ class Images(QSplitter):
         titles = {name: self.result_title(name) for name in pictures}
         descriptions = {name: self.result_details(name) for name in pictures}
         favorites = self.info.get("favorites", []) if key else []
-        editable = bool(key and not self.active)
+        editable = bool(key)
         source = self.source
         if preview:
             size = self.dimensions()
@@ -1923,7 +1987,9 @@ class Images(QSplitter):
             if editable:
                 favorite.setText("Unfavorite" if key in favorites else "Favorite")
                 creative.setEnabled(max(image.width(), image.height()) < 2048 and not key.startswith("minimax"))
-                upscale.setText("View 4×" if self.large_path(key).is_file() else "Upscale 4×")
+                saved = self.large_path(key).is_file()
+                upscale.setText("View 4×" if saved else "Upscale 4×")
+                upscale.setEnabled(saved or not self.active)
                 upscale.setToolTip(f"Real-ESRGAN · {image.width() * 4} × {image.height() * 4} · Separate PNG in this run’s folder")
             if compare:
                 against.model().item(against.findData(previous)).setEnabled(True)
@@ -2041,6 +2107,7 @@ class Images(QSplitter):
                                     f"Put {UPSCALER} from Comfy-Org/Real-ESRGAN in {self.install.models / 'upscale_models'}.")
             return
         original = self.pictures[key]
+        self.upscaling = self.current
         target = size * 4
         self.state.setText(f"Real-ESRGAN  ·  {target.width()} × {target.height()}")
 
@@ -2056,6 +2123,7 @@ class Images(QSplitter):
                 raise OSError(output.errorString())
 
         def done(error):
+            self.upscaling = None
             self.stop_engine_task(error)
             if self.cancelled.is_set() and not path.exists():
                 message = "Upscaling cancelled."
@@ -2065,7 +2133,7 @@ class Images(QSplitter):
                 message = f"Saved {path.name} · {target.width()} × {target.height()}. Open folder to view."
             self.message.setText(message)
             self.message.show()
-            self.finished.emit()
+            self.next_generation()
 
         def ready(error):
             if error or self.cancelled.is_set():
@@ -2079,7 +2147,7 @@ class Images(QSplitter):
     def generate(self):
         for field in (self.wide, self.high, self.runs):
             field.interpretText()
-        if self.active or not self.go.isEnabled() or not self.engine_available():
+        if not self.go.isEnabled() or not self.engine_available():
             return
         for key in self.selected():
             if self.install.missing(key):
@@ -2095,76 +2163,112 @@ class Images(QSplitter):
             if answer != QMessageBox.StandardButton.Yes:
                 return
             self.settings.setValue("minimaxLicenceAccepted", True)
-        self.skipped = []
+        skipped = []
         if self.batch:
             ready = []
             for path, size in self.batch:
                 reason = self.batch_problem(size)
                 if reason:
-                    self.skipped.append(f"{Path(path).name}: {reason}")
+                    skipped.append(f"{Path(path).name}: {reason}")
                 else:
                     ready.append((path, size))
             self.batch = ready
             if reason := self.batch_problem(self.source.size()):
-                self.skipped.append(f"{self.filename}: {reason}")
-                if not self.next_input():
+                skipped.append(f"{self.filename}: {reason}")
+                if not (entry := self.next_input(self.batch, skipped, self.dimensions(), self.expand.isChecked())):
                     self.update_action()
                     self.message.setText("No compatible files left. Check the batch inputs.")
                     self.message.show()
                     return
+                self.source, self.filename = entry
+                self.current = None
+                self.display()
+                self.source_sizes()
+                self.custom_size()
         saved = self.snapshot()
         if not saved:
             return
-        self.file_count = len(self.batch) + 1
-        self.batch_saved = 0
-        self.prepare_run(saved)
-        self.start_engine(self.next_model, clear=True)
-
-    def prepare_run(self, saved):
+        run = Generation(*saved, QImage(self.source), QImage(self.mask),
+                         [QImage(image) for image in self.references], self.batch, skipped)
+        self.batch = []
+        if self.active:
+            self.pending.append(run)
+            if self.current is None:
+                self.current, self.info = saved
+                self.display()
+            self.update_action()
+            self.filter_history()
+            self.tick()
+            return
         self.current, self.info = saved
-        self.state.setText("Starting local engine…")
-        if self.sweep:
-            self.queue = [(self.info["models"][0], i, False) for i in range(len(self.sweep))]
+        self.follow_batch = bool(run.batch)
+        self.start_generation(run)
+
+    def start_generation(self, run):
+        self.running = run
+        self.file_count = len(run.batch) + 1
+        self.batch_saved = 0
+        self.prepare_run()
+        self.start_engine(self.next_model)
+
+    def next_generation(self):
+        if self.pending:
+            self.start_generation(self.pending.pop(0))
         else:
-            self.queue = list(jobs(self.info["models"], self.info["runs"], self.info["tuning"]))
+            self.finished.emit()
+
+    def prepare_run(self):
+        run = self.running
+        info = run.info
+        self.state.setText("Starting local engine…")
+        if info.get("grid"):
+            self.queue = [(info["models"][0], i, False) for i in range(len(info["grid"]))]
+        else:
+            self.queue = list(jobs(info["models"], info["runs"], info["tuning"]))
         self.total = len(self.queue)
         self.reference = None
         self.inputs = {}
-        self.area = self.mask
+        self.area = run.mask
+        self.filter_history()
+        if self.current == run.folder:
+            self.display()
 
-    def next_input(self):
-        while self.batch:
-            path, _ = self.batch.pop(0)
+    def next_input(self, batch, skipped, size, expand):
+        while batch:
+            path, _ = batch.pop(0)
             source = read_image(path)
-            if reason := self.batch_problem(source.size()):
-                self.skipped.append(f"{Path(path).name}: {reason}")
+            if reason := self.batch_problem(source.size(), size, expand):
+                skipped.append(f"{Path(path).name}: {reason}")
                 continue
-            self.source = source
-            self.filename = Path(path).name
-            self.source_sizes()
-            self.custom_size()
-            return True
-        return False
+            return source, Path(path).name
 
     def advance_batch(self):
-        previous = self.info
-        if not self.next_input():
+        run = self.running
+        previous = run.info
+        entry = self.next_input(run.batch, run.skipped, previous["size"], previous["expand"])
+        if not entry:
             return
-        saved = self.snapshot(batch_seed=previous["seed"])
-        if not saved:
-            raise OSError("Couldn’t save the next batch input.")
+        source, filename = entry
+        info = {k: v for k, v in previous.items() if k not in ("favorites", "title", "anchor")}
+        info.update(filename=filename, results={})
+        folder = self.save_input(info, source, run.mask, run.references)
         self.batch_saved += len(previous["results"])
-        self.prepare_run(saved)
-        self.display()
+        if self.follow_batch and self.current == run.folder and not QApplication.activeModalWidget():
+            self.current, self.info = folder, info
+            self.source, self.filename = source, filename
+            self.source_sizes()
+            self.custom_size()
+            self.follow_batch = True
+        run.folder, run.info, run.source = folder, info, source
+        self.load_history()
+        self.prepare_run()
 
-    def start_engine(self, ready, *, clear=False):
+    def start_engine(self, ready):
         self.errors = []
         self.first_step = None
         self.idle.stop()
         self.cancelled.clear()
         self.set_active(True)
-        if clear:
-            self.display()
         self.progress_bar.setRange(0, 0)
         self.stage = "Connecting to ComfyUI" if self.port else "Starting ComfyUI"
         self.started = time.monotonic()
@@ -2174,19 +2278,22 @@ class Images(QSplitter):
 
     def set_active(self, active):
         self.active = active
-        for w in (self.sidebar, self.controls, self.setup):
-            w.setEnabled(not active)
+        self.setup.setEnabled(not active)
+        self.suggest.setEnabled(not active)
+        self.activity.setVisible(active)
         self.stop.setVisible(active)
         self.progress_bar.setVisible(active)
         self.stop.setEnabled(active)
-        self.go.setVisible(not active)
         self.unload.setVisible(not active and self.engine.process is not None)
+        self.update_action(editing=False)
         self.host.update_buttons()
 
     def tick(self):
         elapsed = int(time.monotonic() - self.started)
-        self.message.setText(f"{self.stage}  ·  {elapsed} s")
-        self.message.show()
+        waiting = f"  ·  {len(self.pending)} queued" if self.pending else ""
+        self.activity.setText(f"{self.stage}  ·  {elapsed} s{waiting}")
+        self.activity.setToolTip(self.running.info["prompt"] if self.running else "")
+        self.stop.setText("Cancel current" if self.pending else "Cancel")
 
     def progress(self, message):
         event = json.loads(message)
@@ -2225,7 +2332,8 @@ class Images(QSplitter):
                 self.stream.open(QUrl(f"ws://127.0.0.1:{self.engine.port}/ws?clientId={self.engine.client}"))
 
     def next_model(self, error=None):
-        if self.batch and not (self.queue or self.errors or error or self.cancelled.is_set()):
+        run = self.running
+        if run.batch and not (self.queue or self.errors or error or self.cancelled.is_set()):
             try:
                 self.advance_batch()
             except (OSError, ValueError) as problem:
@@ -2234,53 +2342,55 @@ class Images(QSplitter):
             self.finish(error)
             return
         self.connect_stream()
-        key, run, base = self.queue.pop(0)
-        name = f"{key}-{run + 1}" if run else key
+        info, folder = run.info, run.folder
+        key, index, base = self.queue.pop(0)
+        name = f"{key}-{index + 1}" if index else key
         if base:
             name += "-base"
-        seed = (int(self.info["seed"]) + (0 if self.sweep else run)) % 2**31
+        seed = (int(info["seed"]) + (0 if info.get("grid") else index)) % 2**31
         suffix = "  ·  Shared engine" if self.engine.shared else ""
-        file = f"File {self.file_count - len(self.batch)}/{self.file_count}  ·  " if self.file_count > 1 else ""
-        self.state.setText(f"{file}{self.total - len(self.queue)}/{self.total}  ·  {self.result_title(name)}{suffix}")
+        file = f"File {self.file_count - len(run.batch)}/{self.file_count}  ·  " if self.file_count > 1 else ""
+        title = self.result_title(name, info)
+        self.state.setText(f"{file}{self.total - len(self.queue)}/{self.total}  ·  {title}{suffix}")
         self.stage = "Waiting for engine" if self.engine.shared else "Preparing"
         self.first_step = None
         self.progress_bar.setRange(0, 0)
         self.started = time.monotonic()
         self.tick()
-        width, height = self.info["size"]
+        width, height = info["size"]
         w, h = engine_size(width, height)
 
         def render():
-            if self.info["edit"] and self.reference is None:
-                source = self.source
-                if self.info.get("expand"):
+            if info["edit"] and self.reference is None:
+                source = run.source
+                if info.get("expand"):
                     source, self.area = extend(source, width, height, sampling=True)
-                    size = self.source.size().scaled(width, height, Qt.AspectRatioMode.KeepAspectRatio)
-                    inside = self.source.scaled(*engine_size(size.width(), size.height()),
-                                                Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    size = run.source.size().scaled(width, height, Qt.AspectRatioMode.KeepAspectRatio)
+                    inside = run.source.scaled(*engine_size(size.width(), size.height()),
+                                               Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
                     self.inputs["interior"] = self.engine.upload(png(inside))
                 scaled = framed(source, width, height)
                 self.reference = self.engine.upload(png(scaled))
                 if not self.area.isNull():
                     self.inputs["mask"] = self.engine.upload(png(framed(self.area, width, height)))
-                if not self.info.get("expand") and self.info.get("amount", 100) < 100:
-                    self.inputs["denoise"] = self.info["amount"] / 100
-                if self.references:
-                    self.inputs["references"] = [self.engine.upload(png(framed(im, width, height))) for im in self.references]
-            settings = result_settings(self.info, name)
+                if not info.get("expand") and info.get("amount", 100) < 100:
+                    self.inputs["denoise"] = info["amount"] / 100
+                if run.references:
+                    self.inputs["references"] = [self.engine.upload(png(framed(im, width, height))) for im in run.references]
+            settings = result_settings(info, name)
             settings.update(self.inputs)
             if settings.pop("pab", False):
-                settings["anchor_out"] = self.current / f"{name}.safetensors"
-                if self.info.get("anchor") == key:
-                    settings["anchor_in"] = self.current / "input.safetensors"
-            prompt = self.info["prompt"]
-            if self.info.get("expand"):
+                settings["anchor_out"] = folder / f"{name}.safetensors"
+                if info.get("anchor") == key:
+                    settings["anchor_in"] = folder / "input.safetensors"
+            prompt = info["prompt"]
+            if info.get("expand"):
                 prompt = "Extend this picture seamlessly to fill the whole canvas. Preserve the center. " + prompt
             return self.engine.render(key, prompt, w, h, seed, self.reference, self.cancelled, **settings)
 
         def done(result):
             if isinstance(result, RuntimeError) and (self.engine.shared or self.engine.process.poll() is None):
-                self.errors.append(f"{self.result_title(name)}: {result}")
+                self.errors.append(f"{title}: {result}")
                 self.queue = [job for job in self.queue if job[0] != key]
             elif isinstance(result, Exception):
                 self.finish(result)
@@ -2293,28 +2403,29 @@ class Images(QSplitter):
                         raise OSError("ComfyUI returned an unreadable image.")
                     if image.size() != QSize(w, h):
                         raise OSError(f"Expected {w} × {h}, received {image.width()} × {image.height()}.")
-                    path = self.current / f"{name}.png"
+                    path = folder / f"{name}.png"
                     if (width, height) != (w, h) or not self.area.isNull():
                         image = trim(image, width, height)
-                        if self.info.get("expand"):
-                            source, area = extend(self.source, width, height)
+                        if info.get("expand"):
+                            source, area = extend(run.source, width, height)
                             image = composite(source, image, area)
                         elif not self.area.isNull():
-                            image = composite(canvas_image(self.source, (width, height), False), image, self.area)
+                            image = composite(canvas_image(run.source, (width, height), False), image, self.area)
                         if not image.save(str(path)):
                             raise OSError("Couldn’t save the cropped image.")
                     else:
                         path.write_bytes(png)
                     record = {"seconds": seconds, "seed": seed}
-                    self.info["results"][name] = record
-                    self.save_results()
+                    info["results"][name] = record
+                    self.write_info(folder / "run.json", info)
                 except OSError as save_error:
                     self.finish(save_error)
                     return
-                if not self.tiles:
-                    while self.grid.count():
-                        self.grid.takeAt(0).widget().deleteLater()
-                self.add_result(name, record, image)
+                if self.current == folder:
+                    if not self.tiles:
+                        while self.grid.count():
+                            self.grid.takeAt(0).widget().deleteLater()
+                    self.add_result(name, record, image)
             self.next_model()
 
         self.background.run(render, done)
@@ -2328,34 +2439,44 @@ class Images(QSplitter):
             self.idle.start()
             self.state.setText("Local  ·  Ready")
         self.set_active(False)
-        self.update_action()
 
     def finish(self, error):
+        run = self.running
+        self.running = None
+        self.follow_batch = False
         self.stop_engine_task(error)
-        self.arrange(regroup=True)
-        if not self.info["results"]:
-            self.display()
-        count = self.batch_saved + len(self.info["results"])
-        seed_label = "First seed" if self.info["runs"] > 1 and not self.sweep else "Seed"
-        message = f"Saved {count}  ·  {seed_label} {self.info['seed']}" if count else ""
+        if self.current == run.folder:
+            self.arrange(regroup=True)
+            if not run.info["results"]:
+                self.display()
+        count = self.batch_saved + len(run.info["results"])
+        seed_label = "First seed" if run.info["runs"] > 1 and not run.info.get("grid") else "Seed"
+        message = f"Saved {count}  ·  {seed_label} {run.info['seed']}" if count else ""
+        report = self.message if self.current == run.folder and self.go.isEnabled() else self.activity
+        report.setToolTip("")
         if self.cancelled.is_set() and (not error or isinstance(error, InterruptedError)):
             message = f"Cancelled. {count} saved."
+            self.outcomes[run.folder] = ("Cancelled", message)
         elif error or self.errors:
             if error:
                 self.errors.append(str(error))
             message = "\n".join(self.errors)
-            self.message.setToolTip(message)
+            self.outcomes[run.folder] = ("Failed", message)
+            report.setToolTip(message)
             if len(message) > 200:
                 message = message[:200] + "…"
-        if self.skipped:
-            self.message.setToolTip("\n".join([message, *self.skipped]))
-            message += f"  ·  Skipped {len(self.skipped)} (hover for details)"
-        self.message.setText(message)
-        self.message.show()
+        if run.skipped:
+            report.setToolTip("\n".join([message, *run.skipped]))
+            message += f"  ·  Skipped {len(run.skipped)} (hover for details)"
+        report.setText(message)
+        report.show()
         self.load_history()
-        self.finished.emit()
+        self.next_generation()
 
-    def cancel(self):
+    def cancel(self, *, all_runs=False):
+        if all_runs:
+            self.pending.clear()
+        self.go.setEnabled(False)
         self.stop.setEnabled(False)
         self.cancelled.set()
         self.stage = "Cancelling"
