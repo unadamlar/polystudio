@@ -1553,6 +1553,28 @@ class StudioTest(unittest.TestCase):
             run.fetch.call_args.kwargs["complete"]()
             self.assertEqual(register.call_args.args[0].name, "Test-Q4_K_M.gguf")
 
+    def test_download_sections_remember_folds_and_reveal_search_matches(self):
+        d = self.w.discover
+        self.addCleanup(d.settings.remove, "collapsedDownloads")
+        d.background.run = lambda fn, then: None
+        items = d.families
+        items.setCurrentRow(1)
+        items.itemWidget(items.item(0)).click()
+        self.assertTrue(items.item(1).isHidden())
+        self.assertIsNone(items.currentItem())
+        self.assertTrue(I.Discover(self.w).families.item(1).isHidden())
+        d.search.setText("Muse")
+        d.search_timer.stop()
+        self.assertFalse(items.item(1).isHidden())
+        d.background.run = lambda fn, then: then([{"id": "owner/Muse-GGUF"}])
+        d.search_hub()
+        items.itemWidget(items.item(d.hub_end - 2)).click()
+        self.assertTrue(items.item(d.hub_end - 1).isHidden())
+        self.assertTrue(d.search_status.isHidden())
+        self.assertFalse(items.item(1).isHidden())
+        d.search.clear()
+        self.assertTrue(items.item(1).isHidden())
+
     def test_catalog_does_not_replace_a_hugging_face_selection_or_hide_its_repo(self):
         d = self.w.discover
         d.background.run = lambda fn, then: None

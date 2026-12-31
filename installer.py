@@ -1257,6 +1257,9 @@ class Discover(QWidget):
         self.downloads_box.hide()
         lay.addWidget(self.downloads_box)
         self.fams = {}
+        self.settings = QSettings("polystrata", "manager")
+        self.collapsed = set(self.settings.value("collapsedDownloads", [], type=list))
+        self.search_collapsed = set()
         self.header("FEATURED GGUF MODELS")
         for repo, title in FEATURED.items():
             self.entry(title, "ggml-org · Hugging Face", [], ("hub", {"id": repo, "featured": True}))
@@ -1451,6 +1454,7 @@ class Discover(QWidget):
         if not self.families.count():
             return
         self.search_timer.stop()
+        self.search_collapsed.clear()
         self.search_id = object()
         query = self.search.text().strip()
         boundary = self.families.row(self.search_status)
@@ -1490,17 +1494,23 @@ class Discover(QWidget):
         """Filter the catalog locally. Keep Hugging Face's own matches, skipping repositories already visible."""
         words = self.search.text().lower().split()
         header, matched, seen = None, False, set()
+        collapsed = self.search_collapsed if words else self.collapsed
+        folded = False
         for i in range(self.families.count()):
             item = self.families.item(i)
             if item is self.search_status:
                 continue
-            if item.data(ModelList.HEADER):
+            if item.data(ModelList.SECTION):
                 header = item
+                folded = item.text() in collapsed
+                button = self.families.itemWidget(item)
+                button.setChecked(not folded)
+                button.setIcon(icon("right" if folded else "down"))
                 item.setHidden(bool(words))
                 continue
             d = item.data(Qt.ItemDataRole.UserRole)
             if not d:
-                item.setHidden(bool(words))
+                item.setHidden(folded or bool(words))
                 continue
             kind, model = d
             if kind == "hub" and not model.get("featured"):
@@ -1509,7 +1519,7 @@ class Discover(QWidget):
                 text = " ".join([item.text(), item.data(ModelList.SUB) or "", model.get("about") or "",
                                  model.get("by") or "", model.get("repo") or model.get("id") or ""]).lower()
                 hide = not all(w in text for w in words) or (kind == "hub" and model["id"] in seen)
-            item.setHidden(hide)
+            item.setHidden(hide or folded)
             if not hide:
                 matched = True
                 if kind != "family":
@@ -1534,9 +1544,24 @@ class Discover(QWidget):
 
     def header(self, text, hub=False):
         item = QListWidgetItem(text)
-        item.setData(ModelList.HEADER, True)
+        item.setData(ModelList.SECTION, True)
         item.setFlags(Qt.ItemFlag.NoItemFlags)
         self.add_entry(item, hub)
+        button = QPushButton(text, objectName="family", checkable=True, focusPolicy=Qt.FocusPolicy.TabFocus,
+                             cursor=Qt.CursorShape.PointingHandCursor)
+        self.families.setItemWidget(item, button)
+
+        def toggle(opened):
+            collapsed = self.search_collapsed if self.search.text().strip() else self.collapsed
+            if opened:
+                collapsed.discard(text)
+            else:
+                collapsed.add(text)
+            if collapsed is self.collapsed:
+                self.settings.setValue("collapsedDownloads", sorted(collapsed))
+            self.filter_list()
+
+        button.clicked.connect(toggle)
 
     def add_entry(self, item, hub):
         if hub:

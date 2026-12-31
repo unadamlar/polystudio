@@ -364,8 +364,7 @@ class RuntimeChanges(QFrame):
 
 
 class ModelList(QStyledItemDelegate):
-    SUB, CHIPS, HEADER = Qt.ItemDataRole.UserRole + 11, Qt.ItemDataRole.UserRole + 12, Qt.ItemDataRole.UserRole + 13
-    SECTION = Qt.ItemDataRole.UserRole + 14
+    SUB, CHIPS, SECTION = Qt.ItemDataRole.UserRole + 11, Qt.ItemDataRole.UserRole + 12, Qt.ItemDataRole.UserRole + 13
 
     def __init__(self, view):
         super().__init__(view)
@@ -384,8 +383,6 @@ class ModelList(QStyledItemDelegate):
     def sizeHint(self, option, index):
         if index.data(self.SECTION):
             return QSize(1, 24)
-        if index.data(self.HEADER):
-            return QSize(1, 30)
         _, rect = self.title(option, index)
         return QSize(1, int(rect.bottom()) + 5)
 
@@ -397,13 +394,6 @@ class ModelList(QStyledItemDelegate):
         r = QRectF(0, 0, option.rect.width(), option.rect.height())
         small = QFont(option.font)
         small.setPointSizeF(8.5)
-        if index.data(self.HEADER):
-            small.setBold(True)
-            p.setFont(small)
-            p.setPen(QColor(GREY))
-            p.drawText(r.adjusted(12, 4, 0, 0), Qt.AlignmentFlag.AlignVCenter, index.data())
-            p.restore()
-            return
         selected = option.state & QStyle.StateFlag.State_Selected
         if selected:
             p.fillRect(r, QColor("#372a23"))
