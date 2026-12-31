@@ -369,18 +369,26 @@ class Engine:
         return self.execute(graph, cancelled)
 
     def suggest(self, png, goal, cancelled):
-        instruction = ("Write one concise editing prompt for this picture in English. Name the visible subjects, "
-                       "describe exactly what should change and which details to keep. Return only the prompt. "
-                       "Goal: " + (goal or "Remaster the textures and lighting while preserving the original style."))
+        if png:
+            instruction = ("Write one concise editing prompt for this picture in English. Name the visible subjects, "
+                           "describe exactly what should change and which details to keep. Return only the prompt. "
+                           "Goal: " + (goal or "Remaster the textures and lighting while preserving the original style."))
+        else:
+            instruction = ("Rewrite this idea as one concise image generation prompt. Keep the subject, style, "
+                           "counts, constraints and any quoted text exactly as requested. Add concrete details about "
+                           "composition, lighting and materials that fit the idea. Return only the prompt, no preamble. "
+                           "Idea: " + goal)
         graph = {
-            "source": {"class_type": "LoadImage", "inputs": {"image": self.upload(png)}},
             "clip": {"class_type": "CLIPLoader", "inputs": {
                 "clip_name": MODELS["flux"].encoder + ".safetensors", "type": "stable_diffusion"}},
             "suggest": {"class_type": "TextGenerateV2", "inputs": {
-                "clip": ["clip", 0], "images.image1": ["source", 0], "prompt": instruction,
+                "clip": ["clip", 0], "prompt": instruction,
                 "max_length": 180, "sampling_mode": "off"}},
             "save": {"class_type": "PreviewAny", "inputs": {"source": ["suggest", 0]}},
         }
+        if png:
+            graph["source"] = {"class_type": "LoadImage", "inputs": {"image": self.upload(png)}}
+            graph["suggest"]["inputs"]["images.image1"] = ["source", 0]
         return self.execute(graph, cancelled, text=True)
 
     def execute(self, graph, cancelled, *, text=False):

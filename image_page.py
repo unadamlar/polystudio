@@ -138,9 +138,18 @@ def combinations(settings, steps, guidance, strengths):
             for n, cfg, weight in product(counts, scales, weights)]
 
 
-def result_settings(info, name):
+def with_negative(settings, negative):
+    settings = settings.copy()
+    if negative:
+        settings["negative"] = ", ".join(filter(None, (negative, settings.get("negative"))))
+        if settings["cfg"] == 1:
+            settings["cfg"] = 2
+    return settings
+
+
+def result_settings(info, name, *, editing=False):
     key = name.partition("-")[0]
-    settings = info.get("tuning", {}).get(key, defaults()[key]).copy()
+    settings = with_negative(info.get("tuning", {}).get(key, defaults()[key]), None if editing else info.get("negative"))
     settings.pop("compare", None)
     if info.get("grid"):
         index = int(name.removesuffix("-base").partition("-")[2] or 1) - 1
@@ -470,6 +479,21 @@ class Images(QSplitter):
         self.prompt.attached.connect(self.attach)
         self.prompt.files.connect(self.load_files)
         form.addWidget(self.prompt, 1)
+        self.negative = QLineEdit(placeholderText="Negative prompt · what to avoid", accessibleName="Negative prompt",
+                                  clearButtonEnabled=True)
+        self.negative.setToolTip("Applies to all selected models, in addition to any model-specific negative prompt.")
+        self.suggest = button("Enhance prompt", self.suggest_prompt, "linkbtn")
+        self.suggest.setToolTip("Use local Qwen3-VL 4B to rewrite your prompt. Review the suggestion before using it.")
+        form.addLayout(row(self.negative, self.suggest))
+        self.guidance_hint = QLabel("Negative prompt: guidance 1 will run at 2.", objectName="muted", wordWrap=True)
+        form.addWidget(self.guidance_hint)
+        self.suggestion = QPlainTextEdit(accessibleName="Suggested prompt", tabChangesFocus=True)
+        self.suggestion.setFixedHeight(110)
+        self.use_suggestion = button("Use prompt", self.accept_suggestion)
+        self.discard = button("Discard", self.clear_suggestion, "linkbtn")
+        form.addWidget(self.suggestion)
+        form.addLayout(row(None, self.discard, self.use_suggestion))
+        self.clear_suggestion()
         self.thumb = QLabel()
         self.add = button("Add image…", self.choose)
         self.remove = button("Remove", lambda: self.attach(QImage(), clear=True), "linkbtn")
@@ -484,9 +508,7 @@ class Images(QSplitter):
         tools_layout.setContentsMargins(0, 0, 0, 0)
         self.paint = button("Paint mask…", self.paint_mask)
         self.refs = button("References…", self.manage_references)
-        self.suggest = button("Suggest prompt", self.suggest_prompt, "linkbtn")
-        self.suggest.setToolTip("Use the local Qwen3-VL 4B model to suggest an edit based on this image and your prompt.")
-        tools_layout.addLayout(row(self.paint, self.refs, None, self.suggest))
+        tools_layout.addLayout(row(self.paint, self.refs, None))
         self.expand = QCheckBox("Extend edges")
         self.expand.setToolTip("Outpaint: fit the full picture and generate the extra space around it.")
         self.expand.toggled.connect(self.change_extension)
@@ -544,6 +566,7 @@ class Images(QSplitter):
             self.tuners[key] = button("", lambda _, k=key: self.tune(k), "linkbtn")
             models.addLayout(row(check, None, self.tuners[key]))
         self.prompt.textChanged.connect(self.update_action)
+        self.negative.textChanged.connect(self.update_action)
         self.seed.textChanged.connect(self.update_action)
         scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
         scroll.setWidget(self.controls)
@@ -817,7 +840,7 @@ class Images(QSplitter):
                                 "Start with the model default.", wordWrap=True, objectName="muted"))
         negative = QLineEdit(settings.get("negative", ""), accessibleName="Negative prompt",
                              placeholderText="What to avoid, e.g. text, watermark", clearButtonEnabled=True)
-        layout.addLayout(row(QLabel("Negative prompt", objectName="caption"), negative))
+        layout.addLayout(row(QLabel("Also avoid for this model", objectName="caption"), negative))
         guide = QLabel("Raise guidance above 1 to use a negative prompt.", objectName="muted")
         layout.addWidget(guide)
         if family == "qwen":
@@ -941,7 +964,7 @@ class Images(QSplitter):
             QMessageBox.information(self, "Compare settings", "Select one model to compare its settings.")
             return
         key, = self.selected()
-        settings = self.tuning[key]
+        settings = with_negative(self.tuning[key], self.negative.text().strip())
         dialog = QDialog(self, windowTitle="Compare settings")
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(MODELS[key].name, objectName="modelTitle"))
@@ -1041,6 +1064,11 @@ class Images(QSplitter):
         if self.batch and masked:
             blocked = "Paint a mask on one file at a time. Clear the mask to run this batch."
         text = bool(self.prompt.toPlainText().strip())
+        self.suggest.setEnabled(not self.active and (text or not self.source.isNull()))
+        avoid = bool(self.negative.text().strip())
+        self.guidance_hint.setVisible(avoid and not self.sweep and any(self.tuning[k]["cfg"] == 1 for k in self.selected()))
+        if avoid and any(entry.get("cfg") == 1 for entry in self.sweep):
+            blocked = "Use guidance above 1 in the grid or clear the negative prompt."
         available = [box for key, box in self.models.items() if key != "minimax" and box.isEnabled()]
         self.all.setText("Clear" if available and all(box.isChecked() for box in available) else "Select all")
         self.all.setEnabled(bool(available))
@@ -1079,6 +1107,7 @@ class Images(QSplitter):
         self.setup_name = ""
         self.history.setCurrentRow(-1)
         self.prompt.clear()
+        self.negative.clear()
         self.seed.clear()
         self.runs.setValue(1)
         for box in self.models.values():
@@ -1189,6 +1218,19 @@ class Images(QSplitter):
             self.update_action()
         dialog.deleteLater()
 
+    def clear_suggestion(self):
+        self.suggestion.clear()
+        for widget in (self.suggestion, self.use_suggestion, self.discard):
+            widget.hide()
+
+    def accept_suggestion(self):
+        text = self.suggestion.toPlainText().strip()
+        if text:
+            self.prompt.selectAll()
+            self.prompt.insertPlainText(text)
+            self.clear_suggestion()
+            self.prompt.setFocus()
+
     def suggest_prompt(self):
         if self.active:
             return
@@ -1197,9 +1239,12 @@ class Images(QSplitter):
             return
         if not self.engine_available():
             return
-        image = self.source.scaled(896, 896, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        goal = self.prompt.toPlainText()
-        self.state.setText("Qwen3-VL 4B · Reading image")
+        image = None if self.source.isNull() else self.source.scaled(
+            896, 896, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        goal = self.prompt.toPlainText().strip()
+        source = self.source.cacheKey()
+        self.clear_suggestion()
+        self.state.setText("Qwen3-VL 4B · Enhancing prompt")
 
         def done(result):
             self.stop_engine_task(result if isinstance(result, Exception) else None)
@@ -1207,11 +1252,10 @@ class Images(QSplitter):
                 self.message.setText("Suggestion cancelled.")
             elif isinstance(result, Exception):
                 self.message.setText(f"Suggestion failed: {result}")
-            else:
-                text, ok = QInputDialog.getMultiLineText(self, "Prompt suggestion", "Review before replacing your prompt", result)
-                if ok and text.strip():
-                    self.prompt.setPlainText(text.strip())
-                self.update_action()
+            elif source == self.source.cacheKey() and goal == self.prompt.toPlainText().strip():
+                self.suggestion.setPlainText(result)
+                for widget in (self.suggestion, self.use_suggestion, self.discard):
+                    widget.show()
             self.message.setVisible(bool(self.message.text()))
             self.next_generation()
 
@@ -1220,7 +1264,7 @@ class Images(QSplitter):
                 done(error)
                 return
             self.stage = "Writing a prompt"
-            self.background.run(lambda: self.engine.suggest(png(image), goal, self.cancelled), done)
+            self.background.run(lambda: self.engine.suggest(png(image) if image else None, goal, self.cancelled), done)
 
         self.start_engine(ready)
 
@@ -1277,6 +1321,7 @@ class Images(QSplitter):
             self.display()
 
     def attach(self, image, clear=False):
+        self.clear_suggestion()
         if not clear:
             try:
                 if image.isNull():
@@ -1639,11 +1684,13 @@ class Images(QSplitter):
             for key, box in self.models.items():
                 box.setChecked(box.isEnabled() and key in info["models"] and key != "minimax")
             self.sweep = info.get("grid", []) if len(self.selected()) == 1 else []
+            self.negative.setText(info.get("negative", ""))
         if not self.source.isNull():
             if self.expand.isChecked():
                 self.before_extension = info.get("amount", 100)
             else:
                 self.amount.setValue(info.get("amount", 100))
+        self.clear_suggestion()
         self.prompt.setPlainText(info["prompt"])
         self.setup_name = info.get("name") or info.get("setup", "")
         self.update_action()
@@ -1691,6 +1738,8 @@ class Images(QSplitter):
                 "prompt": self.prompt.toPlainText(), "models": self.selected(),
                 "size": self.dimensions(), "runs": self.runs.value(), "tuning": deepcopy(self.tuning),
                 "seed": seed, "edit": not self.source.isNull(), "results": {}}
+        if negative := self.negative.text().strip():
+            info["negative"] = negative
         group = self.groups.currentData()
         if group is None:
             origin = self.current.name if self.current else self.parent_edit[0] if self.parent_edit else None
@@ -2054,7 +2103,8 @@ class Images(QSplitter):
             model = key.partition("-")[0]
             amount = self.info.get("amount", 100)
             self.tuning = defaults()
-            self.tuning[model] = result_settings(self.info, key)
+            self.tuning[model] = result_settings(self.info, key, editing=True)
+            self.negative.setText(self.info.get("negative", ""))
             if action == 4:
                 if recipe(model) == "turbo":
                     regular = model.replace("turbo", "qwen")
@@ -2279,7 +2329,6 @@ class Images(QSplitter):
     def set_active(self, active):
         self.active = active
         self.setup.setEnabled(not active)
-        self.suggest.setEnabled(not active)
         self.activity.setVisible(active)
         self.stop.setVisible(active)
         self.progress_bar.setVisible(active)

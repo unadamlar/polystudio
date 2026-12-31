@@ -51,7 +51,7 @@ import image_setup  # noqa: E402
 import installer as I  # noqa: E402
 import llamacpp  # noqa: E402
 import manager as M  # noqa: E402
-from image_page import Comparison, combinations
+from image_page import Comparison, combinations, result_settings
 from image_tools import Canvas, MaskDialog, blank, composite, extend
 
 assert M.UNIT == "polystrata-test" and M.ROOT == ROOT
@@ -461,6 +461,52 @@ class StudioTest(unittest.TestCase):
             QTest.keyClick(p.prompt, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
             self.assertIn("\n", p.prompt.toPlainText())
             self.assertEqual(generate.call_count, 2)
+
+    def test_image_enhancement_previews_text_or_image_and_keeps_the_original_until_accepted(self):
+        p = self.image_page()
+        p.engine = mock.Mock(process=None, shared=False)
+        p.engine.start.return_value = None
+        p.engine.suggest.return_value = "Two red boats"
+        p.background.run = lambda fn, done: done(fn())
+        self.assertFalse(p.suggest.isEnabled())
+        p.prompt.setPlainText("Boats")
+        p.suggest.click()
+        p.engine.suggest.assert_called_once_with(None, "Boats", p.cancelled)
+        self.assertEqual(p.prompt.toPlainText(), "Boats")
+        self.assertEqual(p.suggestion.toPlainText(), "Two red boats")
+        p.suggestion.setPlainText("Two blue boats")
+        p.use_suggestion.click()
+        self.assertEqual(p.prompt.toPlainText(), "Two blue boats")
+        p.prompt.undo()
+        self.assertEqual(p.prompt.toPlainText(), "Boats")
+        p.prompt.clear()
+        p.attach(QImage(128, 128, QImage.Format.Format_RGB32))
+        p.suggest.click()
+        self.assertTrue(p.engine.suggest.call_args.args[0].startswith(b"\x89PNG"))
+        p.discard.click()
+        self.assertFalse(p.prompt.toPlainText())
+
+    def test_image_negative_prompt_combines_per_model_and_survives_restore(self):
+        p = self.image_page()
+        p.prompt.setPlainText("Boats")
+        p.models["fibo"].click()
+        p.tuning["fibo"]["negative"] = "fog"
+        p.negative.setText("text")
+        folder, info = p.snapshot("Boats")
+        self.assertEqual(result_settings(info, "flux")["cfg"], 2)
+        self.assertEqual(result_settings(info, "fibo")["cfg"], 5)
+        self.assertEqual(result_settings(info, "fibo")["negative"], "text, fog")
+        self.assertEqual(p.tuning["flux"]["cfg"], 1)
+        p.reset()
+        self.assertFalse(p.negative.text())
+        p.restore(folder / "run.json")
+        self.assertEqual(p.negative.text(), "text")
+        p.models["fibo"].click()
+        p.sweep = combinations(p.tuning["flux"], "4,8", "1, 2", "")
+        p.update_action()
+        self.assertFalse(p.go.isEnabled())
+        p.negative.clear()
+        self.assertTrue(p.go.isEnabled())
 
     def test_image_sessions_keep_groups_and_delete_only_the_selected_run(self):
         p = self.image_page()
