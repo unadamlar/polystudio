@@ -14,6 +14,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import (
     QEvent,
+    QFile,
     QIODevice,
     QPointF,
     QRectF,
@@ -70,8 +71,16 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from image_catalog import Catalog
-from image_engine import FORCEEDIT, MODELS, UPSCALER, Engine, Installation, recipe
+from image_catalog import TITLES, ModelDetails, fetch, gb, remaining, verify
+from image_engine import (
+    EXTRAS,
+    FORCEEDIT,
+    MODELS,
+    UPSCALER,
+    Engine,
+    Installation,
+    recipe,
+)
 from image_setup import (
     SetupTask,
     find_comfy,
@@ -398,12 +407,16 @@ class Generation:
 
 class Images(QSplitter):
     finished = pyqtSignal()
+    files_finished = pyqtSignal()
+    file_progress = pyqtSignal(str, str, int)
 
     def __init__(self, host):
         super().__init__(Qt.Orientation.Horizontal, childrenCollapsible=False)
         self.host = host
         self.engine = Engine()
         self.background = Background()
+        self.file_tasks = {}
+        self.file_progress.connect(self.show_file_progress)
         self.cancelled = threading.Event()
         self.idle = QTimer(self, singleShot=True, interval=180_000, timeout=self.release)
         self.clock = QTimer(self, interval=500, timeout=self.tick)
@@ -469,13 +482,14 @@ class Images(QSplitter):
 
         self.controls = QWidget()
         form = QVBoxLayout(self.controls)
-        form.setContentsMargins(20, 15, 20, 12)
-        form.setSpacing(7)
+        form.setContentsMargins(14, 12, 14, 12)
+        form.setSpacing(5)
         self.title = QLabel("Create an image", objectName="modelTitle")
         self.save = button("Save setup…", self.save_setup, "linkbtn")
         form.addLayout(row(self.title, None, button("Presets…", self.presets, "linkbtn"), self.save))
         self.prompt = Prompt(objectName="imagePrompt", accessibleName="Prompt", tabChangesFocus=True)
-        self.prompt.setMinimumHeight(115)
+        self.prompt.setMinimumHeight(100)
+        self.prompt.setMaximumHeight(130)
         self.prompt.attached.connect(self.attach)
         self.prompt.files.connect(self.load_files)
         form.addWidget(self.prompt, 1)
@@ -483,12 +497,13 @@ class Images(QSplitter):
                                   clearButtonEnabled=True)
         self.negative.setToolTip("Applies to all selected models, in addition to any model-specific negative prompt.")
         self.suggest = button("Enhance prompt", self.suggest_prompt, "linkbtn")
+        self.suggest.setStyleSheet("QPushButton:disabled { color: #a4a7a9; }")
         self.suggest.setToolTip("Use local Qwen3-VL 4B to rewrite your prompt. Review the suggestion before using it.")
         form.addLayout(row(self.negative, self.suggest))
         self.guidance_hint = QLabel("Negative prompt: guidance 1 will run at 2.", objectName="muted", wordWrap=True)
         form.addWidget(self.guidance_hint)
         self.suggestion = QPlainTextEdit(accessibleName="Suggested prompt", tabChangesFocus=True)
-        self.suggestion.setFixedHeight(110)
+        self.suggestion.setFixedHeight(148)
         self.use_suggestion = button("Use prompt", self.accept_suggestion)
         self.discard = button("Discard", self.clear_suggestion, "linkbtn")
         form.addWidget(self.suggestion)
@@ -552,23 +567,46 @@ class Images(QSplitter):
         form.addLayout(row(None, self.compare_settings, self.clear_grid, None))
         form.addWidget(QFrame(objectName="rule"))
         self.all = button("Select all", self.select_all, "linkbtn")
-        self.browse = button("Browse && download…", lambda: self.catalog())
-        form.addLayout(row(QLabel("Installed models", objectName="blanktitle"), None, self.browse, self.all))
+        self.search = QLineEdit(placeholderText="Find model or tool", accessibleName="Filter image models",
+                                clearButtonEnabled=True)
+        self.search.setToolTip("Search by model, format or publisher. Filtering keeps your selection.")
+        form.addLayout(row(QLabel("Models", objectName="blanktitle"), self.search, self.all))
+        self.file_status = QLabel(wordWrap=True, objectName="muted", textFormat=Qt.TextFormat.PlainText)
+        self.file_status.hide()
+        form.addWidget(self.file_status)
+        self.filter_note = QLabel(wordWrap=True, objectName="muted")
+        self.filter_note.hide()
+        form.addWidget(self.filter_note)
         self.models = {}
         self.tuners = {}
-        models = QVBoxLayout()
-        models.setSpacing(1)
-        form.addLayout(models)
-        for key, model in MODELS.items():
-            check = QCheckBox(model.name)
-            self.models[key] = check
-            check.toggled.connect(self.model_changed)
-            self.tuners[key] = button("", lambda _, k=key: self.tune(k), "linkbtn")
-            models.addLayout(row(check, None, self.tuners[key]))
+        self.model_rows = {}
+        self.model_list = QVBoxLayout()
+        self.model_list.setSpacing(1)
+        form.addLayout(self.model_list)
+        for key, title in TITLES.items():
+            if key in MODELS:
+                label = self.models[key] = QCheckBox(objectName="imageModel")
+                label.toggled.connect(self.model_changed)
+            else:
+                label = QLabel(title, objectName="muted")
+            action = self.tuners[key] = button("", lambda _, k=key: self.model_action(k), "linkbtn")
+            more = button("⋯", lambda _, k=key: self.model_menu(k), "modelMore")
+            more.setAccessibleName(f"{title} options")
+            more.setToolTip("Model details and file options")
+            line = self.model_rows[key] = QWidget()
+            items = row(label, None, action, more)
+            items.setContentsMargins(0, 0, 0, 0)
+            items.setSpacing(2)
+            line.setLayout(items)
+            line.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            line.customContextMenuRequested.connect(lambda pos, k=key: self.model_menu(k, pos))
+            self.model_list.addWidget(line)
+        self.search.textChanged.connect(self.filter_models)
+        form.addStretch()
         self.prompt.textChanged.connect(self.update_action)
         self.negative.textChanged.connect(self.update_action)
         self.seed.textChanged.connect(self.update_action)
-        scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
+        self.form_scroll = scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
         scroll.setWidget(self.controls)
         panel = QFrame(objectName="center")
         form_box = QVBoxLayout(panel)
@@ -628,9 +666,11 @@ class Images(QSplitter):
         if not self.active:
             self.refresh_models()
             self.load_history()
-            QTimer.singleShot(0, self.prompt.setFocus)
+            self.prompt.setFocus()
 
     def configure(self):
+        if self.active or self.file_tasks:
+            return False
         if self.active:
             return False
         dialog = QDialog(self, windowTitle="Local image setup")
@@ -723,7 +763,7 @@ class Images(QSplitter):
             ok.setEnabled(not problem and (not shared.isChecked() or (port.text().isdecimal() and port.hasAcceptableInput())))
             return install
 
-        layout.addWidget(QLabel("Save these paths, then use Browse & download in Images for missing files.", objectName="muted"))
+        layout.addWidget(QLabel("Save these paths, then download missing files beside each model in Images.", objectName="muted"))
         layout.addWidget(details)
         ok = button("Save", dialog.accept, "primary")
         layout.addLayout(row(None, button("Cancel", dialog.reject), ok))
@@ -753,67 +793,172 @@ class Images(QSplitter):
         dialog.deleteLater()
         return accepted
 
-    def catalog(self, key=None):
-        dialog = Catalog(self, key or next(iter(self.selected()), "flux"))
-        result = dialog.exec()
-        key = dialog.key
+    def find_model(self):
+        self.search.setFocus()
+        self.search.selectAll()
+        self.form_scroll.verticalScrollBar().setValue(self.search.y() - 10)
+
+    def filter_models(self):
+        words = self.search.text().lower().split()
+        for key, line in self.model_rows.items():
+            text = TITLES[key] + (" " + MODELS[key].release() if key in MODELS else "")
+            if self.missing_files[key]:
+                text += " manual" if key == "minimax" else " to download"
+            else:
+                text += " installed"
+            line.setVisible(all(word in text.lower() for word in words))
+        self.update_action(editing=False)
+
+    def file_conflict(self, key, names):
+        return key in self.file_tasks or any(set(names).intersection(files) for files, _ in self.file_tasks.values())
+
+    def model_details(self, key, *, download=False):
+        dialog = ModelDetails(self, key)
+        direct = download and dialog.missing == self.missing_files[key] and dialog.missing and dialog.action.isEnabled()
+        start = direct or dialog.exec()
         dialog.deleteLater()
-        if result == 2:
-            if self.configure():
-                self.catalog(key)
+        if not start:
             return
-        self.refresh_models()
-        if result and key in self.models and self.models[key].isEnabled():
-            self.models[key].setChecked(True)
+        if self.install.problem():
+            self.setup.click()
+            return
+        task = fetch if dialog.missing else verify
+        names = dialog.missing or dialog.names
+        folder = self.install.models
+        stop = threading.Event()
+        self.file_tasks[key] = names, stop
+        self.setup.setEnabled(False)
+        self.file_status.hide()
+        self.show_file_progress(key, "Starting…", 0)
+
+        def done(error):
+            del self.file_tasks[key]
+            self.setup.setEnabled(not self.active and not self.file_tasks)
+            self.refresh_models(select_default=False)
+            if isinstance(error, InterruptedError):
+                message = "Download cancelled. Resume any time." if task == fetch else "Check cancelled."
+            elif error:
+                message = str(error)
+            else:
+                message = "Download complete." if task == fetch else "Checksums match."
+            self.file_status.setText(f"{TITLES[key]}: {message}")
+            self.file_status.show()
+            if not self.pictures and self.source.isNull():
+                self.display()
+            if not self.file_tasks:
+                self.files_finished.emit()
+
+        def report(text, percent):
+            self.file_progress.emit(key, text, percent)
+
+        self.background.run(lambda: task(folder, names, report, stop.is_set), done)
+
+    def show_file_progress(self, key, text, percent):
+        action = self.tuners[key]
+        action.setIcon(QIcon())
+        action.setText("Cancelling…" if self.file_tasks[key][1].is_set() else f"Cancel {percent}%")
+        action.setToolTip(text)
+        action.setAccessibleName(f"Cancel file task for {TITLES[key]}: {text}")
+
+    def model_in_use(self, key):
+        return key in self.file_tasks or any(run and key in run.info["models"] for run in (self.running, *self.pending))
+
+    def model_menu(self, key, pos=None):
+        line = self.model_rows[key]
+        menu = QMenu(self)
+        menu.addAction("Model details…", lambda: self.model_details(key))
+        if key in MODELS and not self.install.problem() and not self.install.missing(key):
+            remove = menu.addAction("Move model weights to Trash…", lambda: self.remove_model(key))
+            remove.setEnabled(not self.model_in_use(key))
+        menu.exec(line.mapToGlobal(pos or line.rect().bottomRight()))
+        menu.deleteLater()
+
+    def remove_model(self, key):
+        path = self.install.models / MODELS[key].files()[0]
+        if self.model_in_use(key) or self.install.problem() or self.install.missing(key):
+            return
+        question = (f"Move the weights for {TITLES[key]} to Trash?\n\n{path}\n\n"
+                    "The encoder, decoder, adapters and saved images will stay in place.")
+        if QMessageBox.question(self, "Remove image model", question, QMessageBox.StandardButton.Yes |
+                                QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        if not QFile.moveToTrash(str(path))[0]:
+            QMessageBox.warning(self, "Remove image model", f"Couldn’t move {path} to Trash.")
+        self.refresh_models(select_default=False)
         if not self.pictures:
             self.display()
 
-    def refresh_models(self):
+    def refresh_models(self, *, select_default=True):
         problem = self.install.problem()
-        for key, box in self.models.items():
-            model = MODELS[key]
-            missing = self.install.missing(key)
-            box.setVisible(not problem and not missing)
-            self.tuners[key].setVisible(not problem and not missing)
-            if problem or missing:
-                box.setEnabled(False)
-                box.setChecked(False)
-                continue
+        self.missing_files = missing = {key: self.install.missing(key) for key in TITLES}
+        order = {key: i for i, key in enumerate(TITLES)}
+        keys = sorted(TITLES, key=lambda k: (k in EXTRAS, bool(missing[k]), order[recipe(k)]))
+        for i, key in enumerate(keys):
+            if self.model_list.itemAt(i).widget() != self.model_rows[key]:
+                self.model_list.insertWidget(i, self.model_rows[key])
             family = recipe(key)
             needs_image = family == "edit" and self.source.isNull()
-            settings = self.tuning[key]
-            steps, cfg = settings["steps"], settings["cfg"]
-            lora = settings.get("lora")
-            label = MODELS[family].name + ("  ·  Licence" if key == "minimax" else "") + "\n" + model.release()
-            if lora:
-                label += f"\n{adapter(lora)[0][:19]} · {settings['strength']:g}×"
-            if settings.get("control"):
-                label += f"\nControlNet {settings['control']:g}"
-            box.setText(label)
-            tools = "ControlNet" if family == "qwen" else "LoRA"
-            action = "Add image…" if needs_image else f"{steps} step{'s' if steps != 1 else ''} · {tools}…"
-            self.tuners[key].setText(action)
-            self.tuners[key].setAccessibleName(f"{model.name}: {action}")
-            tip = f"Tune steps, guidance ({cfg:g}) and LoRA" + (" · Keep edges with ControlNet" if family == "qwen" else "")
-            self.tuners[key].setToolTip(action if needs_image else tip)
-            box.setToolTip("\n".join([model.release(), f"{steps} steps  ·  Guidance {cfg:g}", *model.files()]))
-            box.setEnabled(not needs_image)
-            if not box.isEnabled():
-                box.setChecked(False)
-        if not self.selected():
+            if key in MODELS:
+                box = self.models[key]
+                model = MODELS[key]
+                settings = self.tuning[key]
+                steps, cfg = settings["steps"], settings["cfg"]
+                label = f"{TITLES[family]} · {model.precision().split()[0]}"
+                if lora := settings.get("lora"):
+                    label += f"\n{adapter(lora)[0][:19]} · {settings['strength']:g}×"
+                if settings.get("control"):
+                    label += f"\nControlNet {settings['control']:g}"
+                box.setText(label)
+                box.setToolTip("\n".join([model.release(), f"{steps} steps  ·  Guidance {cfg:g}", *model.files()]))
+                box.setEnabled(not (problem or missing[key] or needs_image))
+                if not box.isEnabled():
+                    box.setChecked(False)
+            if key in self.file_tasks:
+                continue
+            action = self.tuners[key]
+            action.setIcon(QIcon())
+            if problem:
+                text = tip = "Set up…"
+            elif missing[key]:
+                if key == "minimax":
+                    text = tip = "Manual…"
+                else:
+                    size = sum(remaining(self.install.models, n) for n in missing[key])
+                    text = gb(size) if size else "Resume"
+                    tip = "Download missing files · " + text
+                    action.setIcon(icon("download", "#ff9a68"))
+                    action.setIconSize(QSize(14, 14))
+            elif key in EXTRAS:
+                text, tip = "Installed", "Show file details"
+            elif needs_image:
+                text = tip = "Add image…"
+            else:
+                text = "ControlNet…" if settings.get("control") else f"{steps} step{'s' if steps != 1 else ''}…"
+                tip = f"Tune steps, guidance ({cfg:g}) and LoRA" + (" · ControlNet" if family == "qwen" else "")
+            action.setText(text)
+            action.setAccessibleName(f"{TITLES[key]}: {tip}")
+            action.setToolTip(tip)
+        if select_default and not self.selected():
             for key, box in self.models.items():
                 if box.isEnabled() and key != "minimax":
                     box.setChecked(True)
                     break
         if not self.active and not self.engine.process:
             self.state.setText("Setup needed" if problem else self.ready_text())
-        self.update_action()
+        self.filter_models()
+
+    def model_action(self, key):
+        if key in self.file_tasks:
+            self.file_tasks[key][1].set()
+            self.tuners[key].setText("Cancelling…")
+            return
+        if self.install.problem():
+            return self.setup.click()
+        if self.missing_files[key] or key in EXTRAS or self.install.missing(key):
+            return self.model_details(key, download=bool(self.missing_files[key]))
+        self.tune(key)
 
     def tune(self, key):
-        if self.install.problem():
-            return self.configure()
-        if self.install.missing(key):
-            return self.catalog(key)
         family = recipe(key)
         if family == "edit" and self.source.isNull():
             self.choose()
@@ -849,7 +994,7 @@ class Images(QSplitter):
             control.setSpecialValueText("Off")
             control.setValue(settings.get("control", 0))
             layout.addLayout(row(QLabel("Keep edges · ControlNet"), control, None,
-                                 button("Browse…", lambda: self.catalog("edges"), "linkbtn")))
+                                 button("ControlNet files…", lambda: self.model_details("edges"), "linkbtn")))
             layout.addWidget(QLabel("Guide the edit with the original outlines. Try 0.8. Requires the Union patch.",
                                     wordWrap=True, objectName="muted"))
         layout.addWidget(QFrame(objectName="rule"))
@@ -1009,7 +1154,7 @@ class Images(QSplitter):
     def select_all(self):
         select = self.all.text() == "Select all"
         for key, box in self.models.items():
-            if box.isEnabled() and key != "minimax":
+            if box.isEnabled() and key != "minimax" and not self.model_rows[key].isHidden():
                 box.setChecked(select)
 
     def update_action(self, *, editing=True):
@@ -1053,7 +1198,7 @@ class Images(QSplitter):
             if self.source.isNull():
                 blocked = "Add an image or turn off ControlNet."
             elif self.install.missing("edges"):
-                blocked = "Open Browse & download and install ControlNet for Qwen, or turn it off."
+                blocked = "Download ControlNet under Models or turn it off."
         if masked or self.expand.isChecked() or self.amount.value() < 100 or self.references:
             if any(self.tuning[k].get("pab") for k in self.selected()):
                 blocked = "Turn off ForceEdit protection to use masks, extra references or reduced edit strength."
@@ -1070,8 +1215,15 @@ class Images(QSplitter):
         if avoid and any(entry.get("cfg") == 1 for entry in self.sweep):
             blocked = "Use guidance above 1 in the grid or clear the negative prompt."
         available = [box for key, box in self.models.items() if key != "minimax" and box.isEnabled()]
-        self.all.setText("Clear" if available and all(box.isChecked() for box in available) else "Select all")
-        self.all.setEnabled(bool(available))
+        visible = [box for box in available if not box.parentWidget().isHidden()]
+        hidden = sum(self.model_rows[key].isHidden() for key in self.selected())
+        note = "" if any(not line.isHidden() for line in self.model_rows.values()) else "No matching models or tools."
+        if hidden:
+            note += f" {hidden} selected outside this filter."
+        self.filter_note.setText(note.strip())
+        self.filter_note.setVisible(bool(note))
+        self.all.setText("Clear" if visible and all(box.isChecked() for box in visible) else "Select all")
+        self.all.setEnabled(bool(visible))
         total = count * files
         verb = "Queue" if self.active else "Generate"
         self.go.setText(f"{verb} {total} images" if total > 1 else verb)
@@ -1089,7 +1241,7 @@ class Images(QSplitter):
         self.message.setText("Use a seed from 0 to 2147483647." if not valid else
                              "Choose a canvas between 1:4 and 4:1." if not ratio else
                              "Choose Image setup to connect ComfyUI." if not n and self.install.problem() else
-                             "Browse & download an image model." if not available and not n else
+                             "Download a model or add an image for editing." if not available and not n else
                              "Choose at least one model." if not n else
                              blocked if blocked else
                              "Changing size starts a new ForceEdit sequence." if restart else
@@ -1102,6 +1254,7 @@ class Images(QSplitter):
         self.message.setVisible(bool(self.message.text()))
 
     def reset(self):
+        self.search.clear()
         self.tuning = defaults()
         self.current = None
         self.setup_name = ""
@@ -1235,7 +1388,7 @@ class Images(QSplitter):
         if self.active:
             return
         if self.install.missing("assistant"):
-            self.catalog("assistant")
+            self.model_details("assistant")
             return
         if not self.engine_available():
             return
@@ -1938,7 +2091,7 @@ class Images(QSplitter):
                 col.addWidget(button("Image setup…", self.configure, "primary"))
             elif not any(box.isEnabled() for key, box in self.models.items() if key != "minimax"):
                 col.addWidget(QLabel("Choose an image model", objectName="blanktitle"))
-                col.addWidget(button("Browse && download…", lambda: self.catalog(), "primary"))
+                col.addWidget(button("Find a model", self.find_model, "primary"))
             else:
                 col.addWidget(QLabel("Drop an image here to edit", objectName="blanktitle"))
                 col.addWidget(QLabel("Or type a prompt to start from scratch.", objectName="muted"))
@@ -2202,7 +2355,7 @@ class Images(QSplitter):
         for key in self.selected():
             if self.install.missing(key):
                 self.refresh_models()
-                self.catalog(key)
+                self.model_details(key)
                 return
         if "minimax" in self.selected() and not self.settings.value("minimaxLicenceAccepted", False, type=bool):
             answer = QMessageBox.question(
@@ -2328,7 +2481,7 @@ class Images(QSplitter):
 
     def set_active(self, active):
         self.active = active
-        self.setup.setEnabled(not active)
+        self.setup.setEnabled(not active and not self.file_tasks)
         self.activity.setVisible(active)
         self.stop.setVisible(active)
         self.progress_bar.setVisible(active)

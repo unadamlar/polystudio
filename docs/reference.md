@@ -144,16 +144,18 @@ Open **Images → Image setup…**. The image engine is separate from the chat r
 
 1. Choose **Find ComfyUI…** to search your home folder and common drive locations (local drives on Windows), or **Choose…** to browse to any folder containing ComfyUI’s `main.py`. Check the suggested Python executable. If the environment lives elsewhere, choose its Python manually, keeping the path inside the virtual environment even if it links to another Python.
    - Without an installation, choose **Install ComfyUI…**. Studio checks the source archive against a pinned checksum and installs dependencies in a private environment under `PolyStudio/ComfyUI` in your user data directory. This needs several GB and either `uv` or Python with `venv` and `pip`. Model downloads are separate.
-2. Select the parent of `diffusion_models`, `text_encoders` and `vae`, or an empty folder. Save, then open **Browse & download…**. You can also get there from **Download models → Image models…**.
+2. Select the parent of `diffusion_models`, `text_encoders` and `vae`, or an empty folder. Save, then choose a model under **Images → Models**. **Download models → Image models…** jumps to the same list.
 3. Use a recent ComfyUI with the built-in nodes for your models. Studio starts a loopback-only process with `--offline` and a temporary working directory. Only Studio’s bundled ForceEdit module is allowed as a custom node. **Release memory** stops the process. Studio also stops it after three idle minutes, when you start a chat model or when Studio closes.
 
 If another app already runs the same ComfyUI installation, you can opt into sharing its port in **Image setup…**. The server must have been started with the absolute path to the same `main.py`, `--offline` and `--listen 127.0.0.1`. It must have access to the same model files. If the port is closed, Studio starts its own process. Other clients on a shared engine may see the prompts and images in its job history and temporary files. Studio cancels only its own job and leaves the shared process and its memory cache running.
 
 ### Models and comparisons
 
-Search **Browse & download…** by model, precision or publisher, for example `Qwen BF16`. The catalog works offline and lists releases Studio has workflows for. **Installed models** shows the expected precision and publisher of the main weights. Studio recognizes files by name and size. Choose **Verify files** to compare all components with the listed SHA-256 checksums. If a file differs, move it aside before downloading.
+**Models** lists supported releases offline, installed first. Filter by model, precision or publisher, for example `Qwen BF16`. Filtering keeps the current selection. **Select all** and **Clear** apply to visible, selectable models except MiniMax. Switch on a model to use it.
 
-**Download** fetches only missing files from Hugging Face, checks each download and creates the required subfolders. **Cancel download** keeps partial files for **Resume**. Choose **Select model** to add the model to your current selection. Generation never triggers a download.
+Click the download arrow and size to fetch only the missing files from Hugging Face. Studio creates the subfolders and checks each download. **Cancel** keeps partial files; click the remaining size to resume. You can generate with installed models during a download. Generation never triggers a download.
+
+Right-click a row or use **⋯ → Model details…** for the release, publisher, filenames and licence link where applicable. Studio recognizes files by name and size. **Verify files** compares each component with the listed SHA-256 checksum. If a file differs, move it aside before downloading. **Move model weights to Trash…** asks for confirmation and keeps encoders, decoders, adapters and saved images. Finish or cancel work using that model before removing it.
 
 FLUX.3 Klein and Ming 0.1 Design use INT8 ConvRot. Fibo 2.0 Dev, Fibo 2.0 Edit Turbo, Ming 0.2 Design and both Qwen Image 2.1 variants offer INT8 ConvRot and BF16. Select both to compare them with the same seed. BF16 uses larger weights and shares the encoder, decoder and LoRA folder with the corresponding INT8 version. FLUX and Fibo share a Qwen3-VL 4B encoder and FLUX.2 decoder. Each Ming version uses its own Ling W4A8 encoder. The two Qwens use a Qwen3-VL 8B encoder. Fibo Edit Turbo requires an image. MiniMax H3 Image uses pruned W4A8 weights and requires manual installation, separate selection and one-time licence confirmation. Check the [licence](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE) for the computer running inference.
 
@@ -165,6 +167,10 @@ Click the **steps** count next to a model to tune it. Each step refines the imag
 
 The header tracks the current image and total count. With Qt WebSockets, Studio shows the current step, percentage and estimated time left in that stage. Decoding and saving follow. The times above results are individual measurements from submission to retrieval, including queueing and loading, excluding engine startup. Open a result to see its seed, steps and guidance.
 
+**Enhance prompt** uses the local Qwen3-VL 4B encoder shared with FLUX and Fibo. Type an idea or attach an image. Review and edit the suggestion, then choose **Use prompt** or **Discard**. With an image and no prompt, the assistant suggests a remaster.
+
+**Negative prompt** applies to all selected models alongside any model-specific exclusions. It requires guidance above 1. Studio uses 2 for models set to 1 while the shared field has text, keeping the stored setting intact. For a comparison grid, choose guidance values above 1 yourself.
+
 In the prompt, **Enter** generates and **Shift+Enter** adds a line. Each generation or saved setup gets a folder under `Pictures/PolyStudio/` with `run.json` (including the prompt and settings), `input.png` for edits and a PNG per completed image. Cancellation keeps finished images. Treat generation files as private: shared engines may also embed prompts in PNG metadata.
 
 ### Editing an image
@@ -173,10 +179,9 @@ In the prompt, **Enter** generates and **Shift+Enter** adds a line. Each generat
 - **Paint mask…** marks the editable area in pink. Choose the canvas size before painting. Paint, erase, undo or invert the selection. **Select similar color** follows connected pixels using OpenCV. **Select object** uses SlimSAM on the CPU. Click again to add to the selection, or invert it to edit the background. With a keyboard, Tab to the canvas, move one pixel with the arrows or ten with Shift+Arrow, and press Space to apply the tool. Clear and apply to remove a mask. Studio saves `mask.png` and copies every unselected pixel from the framed input after sampling.
 - **Extend edges** fits the full image inside a new aspect ratio. To extend a 4:3 screenshot, choose **16:9** (1280×720), enable **Extend edges**, and describe what continues beyond the frame. **Wide** is 1280×800 (16:10). Studio uses 100% strength to fill new space and preserves the center at the fitted size. Check the joins; a model can repeat objects or leave visible seams.
 - **References…** adds up to three more pictures. The original is image 1. Try “Keep the camera and geometry of image 1, using the materials and lighting of image 2.” The additional pictures are saved with the run and center-cropped to the output proportions for the model. Multiple references can increase memory use.
-- **Suggest prompt** uses the local Qwen3-VL 4B encoder shared with FLUX and Fibo. Write a goal first or leave the prompt blank for a remaster suggestion. Check the proposed wording before accepting.
 - **Keep edges · ControlNet** in regular Qwen Image 2.1’s generation settings uses the Union model patch with a Canny outline of the input. Try strength 0.8; zero turns it off. This guides the layout and can still change individual pixels. Use a mask for strict protection.
 
-**Browse & download…** lists SlimSAM (39 MB), the Qwen ControlNet patch (7.55 GB, requires regular Qwen separately) and the prompt assistant’s encoder. Selection uses your ComfyUI Python environment: Pillow and OpenCV for similar colors, Pillow, PyTorch and Transformers with SAM support for objects. No models are downloaded while editing. MiniMax is excluded from these tools and batch runs.
+The end of the **Models** list includes SlimSAM (39 MB), the Qwen ControlNet patch (7.55 GB, requires regular Qwen separately) and the prompt assistant’s encoder. Selection uses your ComfyUI Python environment: Pillow and OpenCV for similar colors, Pillow, PyTorch and Transformers with SAM support for objects. MiniMax is excluded from these tools and batch runs.
 
 ### Batches, comparisons and history
 
@@ -194,7 +199,7 @@ Choose **Favorite** in the result viewer. The **Favorites** filter shows runs co
 
 ### Image adapters
 
-Open **steps · LoRA…** beside the model. A LoRA modifies the model’s style or editing behavior. Choose one adapter per model, set its strength, then click **Apply**. **Also generate without this LoRA** adds one base image per variation, keeping the seed, prompt and settings the same. Click either result for a direct comparison. The top-left selector also lets you compare with the original or another model. A negative prompt describes what to avoid and requires guidance above 1.
+Click the model’s step count (or **ControlNet…** if enabled). A LoRA modifies the model’s style or editing behavior. Choose one adapter per model, set its strength, then click **Apply**. **Also generate without this LoRA** adds one base image per variation, keeping the seed, prompt and settings the same. Click either result for a direct comparison. The top-left selector also lets you compare with the original or another model. **Also avoid for this model** adds a model-specific negative prompt and requires guidance above 1.
 
 **Open LoRA folder** opens `loras/<model key>` under your image models folder. Put a compatible model-only ComfyUI `.safetensors` adapter there and click **Refresh**. Studio lists files by folder; it cannot tell whether an arbitrary file has the correct weights. Check the exact model and version. A missing adapter blocks regeneration until you restore it or choose **Off**. Weights are separate from Studio.
 

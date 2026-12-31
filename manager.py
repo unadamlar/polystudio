@@ -3420,7 +3420,7 @@ class Manager(QWidget):
 
     def browse_image_models(self):
         self.pages.setCurrentWidget(self.images)
-        self.images.browse.click()
+        self.images.find_model()
 
     def show_discover(self):
         self.pages.setCurrentIndex(1)
@@ -3949,6 +3949,17 @@ class Manager(QWidget):
         return True
 
     def closeEvent(self, e):
+        if self.images.file_tasks:
+            e.ignore()
+            if QMessageBox.question(self, "Images", "Stop image downloads and file checks and close Studio?\n"
+                                    "Partial downloads can resume later.") == QMessageBox.StandardButton.Yes:
+                for _, stop in self.images.file_tasks.values():
+                    stop.set()
+                if self.images.file_tasks:
+                    self.images.files_finished.connect(self.close, Qt.ConnectionType.SingleShotConnection)
+                else:
+                    QTimer.singleShot(0, self.close)
+            return
         if self.images.active:
             e.ignore()
             self.pages.setCurrentWidget(self.images)

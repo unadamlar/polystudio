@@ -29,19 +29,21 @@ Use **Stop** when you’re done. Closing the window can leave the model running.
 
 ## Create and edit images
 
-Open **Images → Image setup…** to find [ComfyUI](https://github.com/Comfy-Org/ComfyUI), choose paths manually or install a separate copy. Studio starts it in the background when needed. Use **Browse & download…** to search supported models by name, precision or publisher, verify local files and download more versions. [Setup and supported models](docs/reference.md#local-images)
+Open **Images → Image setup…** to find [ComfyUI](https://github.com/Comfy-Org/ComfyUI), choose paths manually or install a separate copy. Studio starts it in the background when needed. Under **Models**, switch on installed models or click a download size to fetch missing files. Use **⋯** for details, verification and removal. [Setup and supported models](docs/reference.md#local-images)
 
 Type a prompt and press **Enter** to generate. **Shift+Enter** adds a new line. To edit, drop an image into the page or paste one into the prompt box, then describe what should change. Pick a **Canvas** preset or type the width and height in pixels. Check the crop in the preview.
 
 While images render, browse **Sessions**, edit a result or press **Enter** again to queue another prompt. Studio runs submissions in order with the settings you chose for each. **Cancel current** skips to the next submission. Right-click a waiting session to **Remove from queue**.
 
-**Paint mask…** limits changes to a selection. **Extend edges** fills the extra space on a wider or taller canvas. **Edit strength** controls how far the model can move from the source. Try **Presets…** for remaster settings, or **Suggest prompt** for an editable suggestion from a local vision model. [Selection, ControlNet and references](docs/reference.md#editing-an-image)
+**Enhance prompt** suggests a more detailed prompt locally, with or without a reference image. Edit the suggestion and choose **Use prompt** or **Discard**. The **Negative prompt** field tells all selected models what to avoid.
+
+**Paint mask…** limits changes to a selection. **Extend edges** fills the extra space on a wider or taller canvas. **Edit strength** controls how far the model can move from the source. Try **Presets…** for remaster settings. [Selection, ControlNet and references](docs/reference.md#editing-an-image)
 
 Drop several files for a batch. To guide a single edit with other pictures, use **References…** instead. **Compare settings…** makes a grid using the same seed. Mark a result as a **Favorite**, or open **Branches…** to continue from an earlier version.
 
 Select several models to compare them. **Runs per model** makes variations using the same sequence of seeds across models. Two models and three runs produce six images. **Select all** skips MiniMax. Click a model’s **steps** count to change how many times it refines the image, adjust prompt guidance or reset its defaults.
 
-Open **steps · LoRA…** to select a local style or editing adapter. Adjust its strength and enable **Also generate without this LoRA** to compare it against the same seed. To tell the model what to avoid, raise guidance above 1 and enter a negative prompt. [Adapter setup and examples](docs/reference.md#image-adapters)
+Click a model’s step count to select a local style or editing adapter. Adjust its strength and enable **Also generate without this LoRA** to compare it against the same seed. [Adapter setup and examples](docs/reference.md#image-adapters)
 
 If the canvas would crop your reference, **Fit full image** adjusts the dimensions to keep the whole scene. Click a result to compare it with the original or choose another result at the top left. Hold **Space** for the comparison image, or choose **Slider** to drag a divider. Scroll to zoom, drag to pan and use the arrow keys to switch results. **Edit this image** starts one edit with that result’s size, model, tuning and seed.
 

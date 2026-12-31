@@ -215,7 +215,7 @@ class MaskDialog(QDialog):
         self.note = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         layout.addWidget(self.note)
         actions = QHBoxLayout()
-        self.get_model = QPushButton("Browse SlimSAM…", clicked=lambda: page.catalog("segment"))
+        self.get_model = QPushButton("SlimSAM files…", clicked=lambda: page.model_details("segment"))
         actions.addWidget(self.get_model)
         actions.addStretch()
         actions.addWidget(QPushButton("Cancel", clicked=self.reject))

@@ -94,6 +94,8 @@ QPushButton#runtimeAction { min-width: 64px; }
 QPushButton#runtimeMore { border: none; background: transparent; padding: 1px 5px; font-size: 15pt; color: #bec2c3; }
 QPushButton#runtimeMore:hover, QPushButton#runtimeMore:focus { background: #393b3e; }
 QPushButton#runtimeMore::menu-indicator { image: none; width: 0; }
+QPushButton#modelMore { border: none; background: transparent; padding: 0; min-width: 24px; font-size: 13pt; color: #bec2c3; }
+QPushButton#modelMore:hover, QPushButton#modelMore:focus { background: #393b3e; color: white; }
 QFrame#runtimeGroup QPushButton#linkbtn { font-size: 10pt; padding: 5px 1px; color: #ffa171; }
 QFrame#incoming { background: #232627; border: 1px solid #373b3c; border-radius: 6px; }
 QFrame#incoming QPushButton#linkbtn { padding: 2px 3px; margin-left: 23px; color: #ffab80; }
@@ -198,6 +200,8 @@ QCheckBox { spacing: 7px; }
 QCheckBox::indicator { width: 31px; height: 18px; }
 QCheckBox::indicator:unchecked { image: url("ASSETS/switch-off.svg"); }
 QCheckBox::indicator:checked { image: url("ASSETS/switch-on.svg"); }
+QCheckBox#imageModel:disabled { color: #b7babc; }
+QCheckBox#imageModel::indicator:disabled { image: none; width: 0; }
 QSlider::groove:horizontal { height: 3px; background: #45494a; }
 QSlider::sub-page:horizontal { background: ACCENT; }
 QSlider::handle:horizontal { background: #eeece6; width: 14px; margin: -6px 0; border-radius: 7px; }
