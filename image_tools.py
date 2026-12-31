@@ -37,7 +37,7 @@ def blank(size):
     return mask
 
 
-def extend(source, width, height):
+def extend(source, width, height, *, sampling=False):
     """Keep the original centered and let the sampler fill the surrounding space."""
     image = QImage(width, height, QImage.Format.Format_RGB32)
     image.fill(Qt.GlobalColor.white)
@@ -51,6 +51,11 @@ def extend(source, width, height):
     painter.end()
     mask = blank(image.size())
     mask.fill(Qt.GlobalColor.white)
+    if sampling:
+        # A thin strip can disappear when the sampler downsizes the mask.
+        dx = 16 if 0 < width - size.width() < 32 else 0
+        dy = 16 if 0 < height - size.height() < 32 else 0
+        rect.adjust(dx, dy, -dx, -dy)
     painter = QPainter(mask)
     painter.fillRect(rect, Qt.GlobalColor.black)
     painter.end()

@@ -76,6 +76,9 @@ class ImageRecipes(unittest.TestCase):
         edited = composite(framed, blank(framed.size()), mask)
         self.assertEqual(edited.copy(9, 0, 64, 32), image)
         self.assertEqual(edited.pixel(8, 0), result.pixel(0, 0))
+        _, sampling = extend(image, 82, 32, sampling=True)
+        self.assertEqual(sampling.pixel(9, 0), mask.pixel(8, 0))
+        self.assertEqual(sampling.pixel(41, 0), mask.pixel(41, 0))
 
     def test_edit_graph_conditions_on_extra_images_and_masks_source_latents(self):
         for key in ("flux", "edit", "fibo", "qwen", "ming"):
@@ -612,6 +615,30 @@ class StudioTest(unittest.TestCase):
         self.assertNotIn("anchor", p.snapshot()[1])
         p.attach(p.source)
         self.assertIsNone(p.anchor)
+
+    def test_extension_preset_restores_framing_and_only_fills_edges_at_full_strength(self):
+        p = self.image_page()
+        p.attach(QImage(512, 384, QImage.Format.Format_RGB32))
+        p.preset(p.shape.findText("16:9"))
+        p.amount.setValue(45)
+        p.expand.click()
+        self.assertEqual(p.amount.value(), 100)
+        self.assertFalse(p.amount.isEnabled())
+        _, preset = p.snapshot("Wide edit")
+        p.expand.click()
+        self.assertEqual(p.amount.value(), 45)
+        p.attach(QImage(800, 600, QImage.Format.Format_RGB32))
+        p.apply_preset(preset)
+        self.assertEqual(p.dimensions(), (1280, 720))
+        self.assertTrue(p.expand.isChecked())
+        self.assertTrue(p.crop_note.isHidden())
+        p.expand.click()
+        p.mask = blank(p.source.size())
+        with mock.patch.object(QMessageBox, "information") as note:
+            p.apply_preset(preset)
+            note.assert_called_once()
+        self.assertFalse(p.expand.isChecked())
+        self.assertFalse(p.mask.isNull())
 
     def test_open_comparison_stays_on_its_batch_input(self):
         p = self.image_page()

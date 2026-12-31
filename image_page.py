@@ -72,7 +72,7 @@ from installer import Background
 from look import icon
 
 SIZES = {"Square": (1024, 1024), "Landscape": (1344, 768), "Portrait": (768, 1344),
-         "Wide": (1280, 800), "Tall": (800, 1280)}
+         "Wide": (1280, 800), "Tall": (800, 1280), "16:9": (1280, 720)}
 PRESETS = {
     "Faithful remaster": (45, ("Remaster this image at higher fidelity. Keep the original art direction, palette, "
                                "character designs, camera and geometry. Refine edges, shadows and surface detail.")),
@@ -435,11 +435,11 @@ class Images(QSplitter):
         tools_layout.addLayout(row(self.paint, self.refs, None, self.suggest))
         self.expand = QCheckBox("Extend edges")
         self.expand.setToolTip("Outpaint: fit the full picture and generate the extra space around it.")
-        self.expand.toggled.connect(self.custom_size)
+        self.expand.toggled.connect(self.change_extension)
         self.amount = QSlider(Qt.Orientation.Horizontal, accessibleName="Edit strength")
         self.amount.setRange(1, 100)
         self.amount.setValue(100)
-        self.amount.setToolTip("Lower values start closer to the original. 100% uses the model’s normal editing process.")
+        self.amount.setToolTip("Lower values start closer to the original. Extend edges always fills new space at 100%.")
         self.amount.valueChanged.connect(self.update_action)
         self.percent = QLabel("100%")
         tools_layout.addLayout(row(QLabel("Edit strength", objectName="caption"), self.amount, self.percent, self.expand))
@@ -1092,6 +1092,13 @@ class Images(QSplitter):
             field.blockSignals(False)
         self.custom_size()
 
+    def change_extension(self, enabled):
+        if enabled:
+            self.before_extension = self.amount.value()
+        self.amount.setEnabled(not enabled)
+        self.amount.setValue(100 if enabled else self.before_extension)
+        self.custom_size()
+
     def custom_size(self):
         w, h = size = self.dimensions()
         index = next((i for i in range(self.shape.count()) if self.shape.itemData(i) == size), self.shape.count() - 1)
@@ -1293,6 +1300,10 @@ class Images(QSplitter):
 
     def apply_preset(self, info):
         if "models" in info:
+            if info.get("expand") and not self.mask.isNull():
+                QMessageBox.information(self, "Apply a preset", "Clear the painted mask before applying an Extend edges preset.")
+                return
+            self.expand.setChecked(bool(info.get("expand") and not self.source.isNull()))
             self.tuning = defaults()
             for key, values in info.get("tuning", {}).items():
                 if key in MODELS:
@@ -1312,7 +1323,10 @@ class Images(QSplitter):
                 box.setChecked(box.isEnabled() and key in info["models"] and key != "minimax")
             self.sweep = info.get("grid", []) if len(self.selected()) == 1 else []
         if not self.source.isNull():
-            self.amount.setValue(info.get("amount", 100))
+            if self.expand.isChecked():
+                self.before_extension = info.get("amount", 100)
+            else:
+                self.amount.setValue(info.get("amount", 100))
         self.prompt.setPlainText(info["prompt"])
         self.setup_name = info.get("name") or info.get("setup", "")
         self.update_action()
@@ -1327,7 +1341,6 @@ class Images(QSplitter):
             if not self.attach(source, clear=not info["edit"]):
                 return False
             if info["edit"]:
-                self.expand.setChecked(info.get("expand", False))
                 if info.get("mask"):
                     self.mask = read_image(path.parent / "mask.png")
                     if self.mask.isNull():
@@ -1939,7 +1952,7 @@ class Images(QSplitter):
             if self.info["edit"] and self.reference is None:
                 source = self.source
                 if self.info.get("expand"):
-                    source, self.area = extend(source, width, height)
+                    source, self.area = extend(source, width, height, sampling=True)
                     size = self.source.size().scaled(width, height, Qt.AspectRatioMode.KeepAspectRatio)
                     inside = self.source.scaled(*engine_size(size.width(), size.height()),
                                                 Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
@@ -1948,7 +1961,7 @@ class Images(QSplitter):
                 self.reference = self.engine.upload(png(scaled))
                 if not self.area.isNull():
                     self.inputs["mask"] = self.engine.upload(png(framed(self.area, width, height)))
-                if self.info.get("amount", 100) < 100:
+                if not self.info.get("expand") and self.info.get("amount", 100) < 100:
                     self.inputs["denoise"] = self.info["amount"] / 100
                 if self.references:
                     self.inputs["references"] = [self.engine.upload(png(framed(im, width, height))) for im in self.references]
@@ -1981,9 +1994,11 @@ class Images(QSplitter):
                     path = self.current / f"{name}.png"
                     if (width, height) != (w, h) or not self.area.isNull():
                         image = trim(image, width, height)
-                        if not self.area.isNull():
-                            source = canvas_image(self.source, (width, height), self.info["expand"])
-                            image = composite(source, image, self.area)
+                        if self.info.get("expand"):
+                            source, area = extend(self.source, width, height)
+                            image = composite(source, image, area)
+                        elif not self.area.isNull():
+                            image = composite(canvas_image(self.source, (width, height), False), image, self.area)
                         if not image.save(str(path)):
                             raise OSError("Couldn’t save the cropped image.")
                     else:
