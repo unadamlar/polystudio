@@ -68,7 +68,7 @@ from PyQt6.QtWidgets import (
 
 from image_catalog import Catalog
 from image_engine import FORCEEDIT, MODELS, UPSCALER, Engine, Installation
-from image_tools import MaskDialog, blank, composite, extend, png
+from image_tools import MaskDialog, blank, composite, extend, fit_dialog, png
 from installer import Background
 from look import icon
 
@@ -611,7 +611,7 @@ class Images(QSplitter):
         shared.toggled.connect(check)
         port.textChanged.connect(check)
         check()
-        dialog.resize(640, 550)
+        fit_dialog(dialog, 640, 550)
         if dialog.exec():
             self.release()
             self.install = check()
@@ -801,7 +801,7 @@ class Images(QSplitter):
 
         apply.setDefault(True)
         layout.addLayout(row(button("Reset to defaults", reset), None, button("Cancel", dialog.reject), apply))
-        dialog.resize(495, 505)
+        fit_dialog(dialog, 495, 505)
         if dialog.exec():
             values = {"steps": steps.value(), "cfg": cfg.value()}
             if key == "qwen" and control.value():
@@ -1299,7 +1299,7 @@ class Images(QSplitter):
         tree.setCurrentItem(selected or next(reversed(nodes.values()), None))
         tree.itemActivated.connect(dialog.accept)
         layout.addLayout(row(None, button("Close", dialog.reject), button("Open result", dialog.accept, "primary")))
-        dialog.resize(780, 560)
+        fit_dialog(dialog, 780, 560)
         if dialog.exec() and tree.currentItem():
             self.open_result(*tree.currentItem().data(0, Qt.ItemDataRole.UserRole))
         dialog.deleteLater()

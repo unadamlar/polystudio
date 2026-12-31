@@ -50,7 +50,7 @@ import installer as I  # noqa: E402
 import llamacpp  # noqa: E402
 import manager as M  # noqa: E402
 from image_page import Comparison, combinations
-from image_tools import Canvas, blank, composite, extend
+from image_tools import Canvas, MaskDialog, blank, composite, extend
 
 assert M.UNIT == "polystrata-test" and M.ROOT == ROOT
 Yes, No, Save = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No, QMessageBox.StandardButton.Save
@@ -615,6 +615,36 @@ class StudioTest(unittest.TestCase):
         self.assertNotIn("anchor", p.snapshot()[1])
         p.attach(p.source)
         self.assertIsNone(p.anchor)
+
+    def test_small_desktop_keeps_actions_visible_and_mask_tools_accept_keys(self):
+        p = self.image_page()
+        image = QImage(1280, 720, QImage.Format.Format_RGB32)
+        p.attach(image)
+        self.w.resize(960, 512)
+        self.w.show()
+        app.processEvents()
+        self.assertLessEqual(self.w.height(), 512)
+        self.assertTrue(self.w.rect().contains(p.go.mapTo(self.w, p.go.rect().bottomRight())))
+        original = blank(image.size())
+        dialog = MaskDialog(p, image, original)
+        dialog.show()
+        app.processEvents()
+        self.assertLessEqual(dialog.height(), dialog.screen().availableSize().height())
+        c = dialog.canvas
+        self.assertTrue(c.focusPolicy() & Qt.FocusPolicy.TabFocus)
+        c.setFocus()
+        QTest.keyClick(c, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+        QTest.keyClick(c, Qt.Key.Key_Down)
+        QTest.keyClick(c, Qt.Key.Key_Space)
+        self.assertEqual(c.mask.pixelColor(649, 360).red(), 255)
+        self.assertEqual(original.pixelColor(649, 360).red(), 0)
+        dialog.modify("Undo")
+        self.assertEqual(c.mask, original)
+        dialog.mode.setCurrentText("Select similar color")
+        with mock.patch.object(dialog, "select") as select:
+            QTest.keyClick(c, Qt.Key.Key_Space)
+            select.assert_called_once_with(QPointF(649.5, 360.5))
+        dialog.reject()
 
     def test_extension_preset_restores_framing_and_only_fills_edges_at_full_strength(self):
         p = self.image_page()

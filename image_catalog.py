@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 )
 
 from image_engine import EXTRAS, FILES, FLUX, MODELS, SLIM, UNION
+from image_tools import fit_dialog
 from installer import HF, Background, download
 
 NOTES = {
@@ -80,8 +81,8 @@ class Catalog(QDialog):
         self.worker = Background()
         self.stop = threading.Event()
         self.progress.connect(self.show_progress)
-        self.resize(790, 480)
         layout = QHBoxLayout(self)
+        fit_dialog(self, 790, 480)
         self.list = QListWidget(objectName="imageHistory", accessibleName="Supported image models")
         self.list.setMinimumWidth(222)
         layout.addWidget(self.list)

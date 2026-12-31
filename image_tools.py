@@ -8,6 +8,7 @@ from PyQt6.QtCore import (
     QProcess,
     QProcessEnvironment,
     QRect,
+    QSize,
     Qt,
 )
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QShortcut
@@ -21,6 +22,13 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+
+def fit_dialog(dialog, width, height):
+    available = dialog.parentWidget().screen().availableSize() - QSize(24, 56)
+    if height > available.height():
+        dialog.layout().setSpacing(4)
+    dialog.resize(QSize(width, height).boundedTo(available))
 
 
 def png(image):
@@ -76,11 +84,14 @@ class Canvas(QWidget):
     def __init__(self, image, mask):
         super().__init__(mouseTracking=True, cursor=Qt.CursorShape.CrossCursor)
         self.image = image
-        self.mask = mask if not mask.isNull() else blank(image.size())
+        self.mask = QImage(mask) if not mask.isNull() else blank(image.size())
         self.undo = []
         self.point = self.last = None
         self.diameter = 42
         self.mode = "Paint"
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName("Mask canvas")
+        self.setAccessibleDescription("Move with the arrow keys. Hold Shift to move faster. Press Space to apply the tool.")
         self.setMinimumSize(420, 230)
 
     def frame(self):
@@ -99,11 +110,18 @@ class Canvas(QWidget):
         tint.setAlphaChannel(self.mask.convertToFormat(QImage.Format.Format_Grayscale8))
         p.setOpacity(.48)
         p.drawImage(rect, tint)
-        if self.point and self.mode in ("Paint", "Erase"):
+        if self.point is not None and self.image.rect().toRectF().contains(self.point):
             p.setOpacity(1.)
-            radius = self.diameter * rect.width() / self.mask.width() / 2
-            p.setPen(QPen(Qt.GlobalColor.white, 1))
-            p.drawEllipse(self.point, radius, radius)
+            center = QPointF(rect.x() + self.point.x() * rect.width() / self.image.width(),
+                             rect.y() + self.point.y() * rect.height() / self.image.height())
+            radius = self.diameter * rect.width() / self.mask.width() / 2 if self.mode in ("Paint", "Erase") else 6
+            for color, width in ((Qt.GlobalColor.black, 3), (Qt.GlobalColor.white, 1)):
+                p.setPen(QPen(color, width))
+                p.drawEllipse(center, radius, radius)
+        if self.hasFocus():
+            p.setOpacity(1.)
+            p.setPen(QPen(QColor("#ff955d"), 2))
+            p.drawRect(rect.adjusted(1, 1, -1, -1))
 
     def pixel(self, pos):
         r = self.frame()
@@ -125,10 +143,7 @@ class Canvas(QWidget):
         self.last = point
         self.update()
 
-    def mousePressEvent(self, event):
-        if not self.frame().contains(event.pos()):
-            return
-        point = self.pixel(event.position())
+    def apply_point(self, point):
         if self.mode in ("Paint", "Erase"):
             self.remember()
             self.last = point
@@ -136,10 +151,38 @@ class Canvas(QWidget):
         else:
             self.window().select(point)
 
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        if self.point is None or not self.image.rect().toRectF().contains(self.point):
+            self.point = self.image.rect().center().toPointF()
+        self.update()
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        arrows = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0),
+                  Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1)}
+        if key not in arrows and key != Qt.Key.Key_Space:
+            return super().keyPressEvent(event)
+        point = self.point if self.point is not None else self.image.rect().center().toPointF()
+        dx, dy = arrows.get(key, (0, 0))
+        step = 10 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
+        x = min(self.image.width() - 1, max(0, int(point.x()) + dx * step))
+        y = min(self.image.height() - 1, max(0, int(point.y()) + dy * step))
+        self.point = QPointF(x + .5, y + .5)
+        if key == Qt.Key.Key_Space and not event.isAutoRepeat():
+            self.apply_point(self.point)
+            self.last = None
+        self.update()
+
+    def mousePressEvent(self, event):
+        if self.frame().contains(event.pos()):
+            self.point = self.pixel(event.position())
+            self.apply_point(self.point)
+
     def mouseMoveEvent(self, event):
-        self.point = event.position()
+        self.point = self.pixel(event.position())
         if self.last is not None:
-            self.stroke(self.pixel(self.point))
+            self.stroke(self.point)
         self.update()
 
     def mouseReleaseEvent(self, event):
@@ -179,16 +222,19 @@ class MaskDialog(QDialog):
         actions.addWidget(QPushButton("Apply mask", objectName="primary", clicked=self.accept))
         layout.addLayout(actions)
         self.change("Paint")
-        self.resize(960, 680)
+        fit_dialog(self, 960, 680)
 
     def change(self, mode):
         self.canvas.mode = mode
+        self.canvas.update()
         self.size_slider.setEnabled(mode in ("Paint", "Erase"))
         missing = mode == "Select object" and bool(self.install.missing("segment"))
         self.get_model.setVisible(missing)
         self.note.setText("Download SlimSAM to select objects, or use Select similar color." if missing else
                           "Click inside the area to add it. Use Invert for the background." if mode.startswith("Select")
                           else "Only the highlighted area will change. Clear the mask to edit the whole image.")
+        if not missing:
+            self.note.setText(self.note.text() + " Arrow keys move the cursor; Space applies the tool.")
 
     def modify(self, action):
         c = self.canvas
