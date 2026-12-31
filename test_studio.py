@@ -46,6 +46,7 @@ app = QApplication.instance() or QApplication([])
 import connections as C  # noqa: E402
 import image_catalog
 import image_engine as images  # noqa: E402
+from image_page import combinations
 from image_tools import Canvas, blank, composite, extend
 import installer as I  # noqa: E402
 import llamacpp  # noqa: E402
@@ -611,6 +612,41 @@ class StudioTest(unittest.TestCase):
         self.assertNotIn("anchor", p.snapshot()[1])
         p.attach(p.source)
         self.assertIsNone(p.anchor)
+
+    def test_grid_runs_each_input_with_identical_seeds_and_records_settings(self):
+        p = self.image_page()
+        paths = [str(p.store / name) for name in ("first.png", "next.png")]
+        for i, path in enumerate(paths):
+            image = QImage(512, 320, QImage.Format.Format_RGB32)
+            image.fill(Qt.GlobalColor.red if i else Qt.GlobalColor.blue)
+            image.save(path)
+        p.load_files(paths)
+        p.set_size(512, 320)
+        p.prompt.setPlainText("Blue carpet")
+        p.amount.setValue(60)
+        p.sweep = combinations(p.tuning["flux"], "4,8", "1, 2", "")
+        p.update_action()
+        self.assertEqual(p.go.text(), "Generate 8 images")
+        p.stream = mock.Mock()
+        p.engine = mock.Mock(process=None, shared=False)
+        p.engine.start.return_value = None
+        p.engine.render.side_effect = lambda *args, **kw: (p.engine.upload.call_args.args[0], 1.5)
+        p.background.run = lambda fn, done: done(fn())
+        p.go.click()
+        calls = p.engine.render.call_args_list
+        self.assertEqual(len({c.args[4] for c in calls}), 1)
+        self.assertEqual([(c.kwargs["steps"], c.kwargs["cfg"]) for c in calls], [(4, 1), (4, 2), (8, 1), (8, 2)] * 2)
+        self.assertTrue(all(c.kwargs["denoise"] == .6 for c in calls))
+        self.assertEqual(p.history.count(), 2)
+        self.assertEqual(p.info["filename"], "next.png")
+        p.restore(p.history.item(1))
+        self.assertEqual(p.info["filename"], "first.png")
+        self.assertIn("8 steps · Guidance 2", p.result_title("flux-4"))
+        with mock.patch.object(QDialog, "exec", return_value=2):
+            p.inspect("flux-4")
+        self.assertEqual(p.tuning["flux"], {"steps": 8, "cfg": 2})
+        self.assertFalse(p.sweep)
+        self.assertFalse(p.batch)
 
     def test_upscale_saves_a_separate_copy_and_keeps_the_batch(self):
         p = self.image_page()

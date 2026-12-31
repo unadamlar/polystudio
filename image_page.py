@@ -6,6 +6,7 @@ import shutil
 import threading
 import time
 from datetime import datetime
+from itertools import product
 from pathlib import Path
 
 from PyQt6.QtCore import (
@@ -96,10 +97,31 @@ def jobs(models, runs, tuning):
                 yield key, run, base
 
 
+def combinations(settings, steps, guidance, strengths):
+    def values(text, cast, minimum, maximum):
+        numbers = list(dict.fromkeys(cast(n.strip()) for n in text.split(",")))
+        if not all(minimum <= n <= maximum for n in numbers):
+            raise ValueError(f"Use values from {minimum} to {maximum}.")
+        return numbers
+
+    counts = values(steps, int, 2 if settings.get("pab") else 1, 100)
+    scales = values(guidance, float, 1, 20)
+    weights = values(strengths, float, .05, 2) if settings.get("lora") else [None]
+    if settings.get("negative") and 1 in scales:
+        raise ValueError("A negative prompt requires guidance above 1.")
+    if not 2 <= len(counts) * len(scales) * len(weights) <= 24:
+        raise ValueError("Choose 2–24 combinations.")
+    return [{"steps": n, "cfg": cfg, **({"strength": weight} if weight else {})}
+            for n, cfg, weight in product(counts, scales, weights)]
+
+
 def result_settings(info, name):
     key = name.partition("-")[0]
     settings = info.get("tuning", {}).get(key, defaults()[key]).copy()
     settings.pop("compare", None)
+    if info.get("grid"):
+        index = int(name.removesuffix("-base").partition("-")[2] or 1) - 1
+        settings.update(info["grid"][index])
     if name.endswith("-base"):
         settings.pop("lora", None)
         settings.pop("strength", None)
@@ -296,12 +318,13 @@ class Comparison(QWidget):
 
 class Prompt(QPlainTextEdit):
     attached = pyqtSignal(QImage)
+    files = pyqtSignal(list)
 
     def insertFromMimeData(self, data):
-        if data.hasImage():
+        if data.hasUrls() and data.urls()[0].isLocalFile():
+            self.files.emit([u.toLocalFile() for u in data.urls() if u.isLocalFile()])
+        elif data.hasImage():
             self.attached.emit(QImage(data.imageData()))
-        elif data.hasUrls() and data.urls()[0].isLocalFile():
-            self.attached.emit(read_image(data.urls()[0].toLocalFile()))
         else:
             super().insertFromMimeData(data)
 
@@ -328,6 +351,9 @@ class Images(QSplitter):
         self.source = QImage()
         self.mask = QImage()
         self.references = []
+        self.batch = []
+        self.filename = ""
+        self.sweep = []
         self.anchor = None
         self.current = None
         self.pictures = {}
@@ -369,6 +395,7 @@ class Images(QSplitter):
         self.prompt = Prompt(objectName="imagePrompt", accessibleName="Prompt", tabChangesFocus=True)
         self.prompt.setMinimumHeight(115)
         self.prompt.attached.connect(self.attach)
+        self.prompt.files.connect(self.load_files)
         form.addWidget(self.prompt, 1)
         self.thumb = QLabel()
         self.add = button("Add image…", self.choose)
@@ -377,6 +404,8 @@ class Images(QSplitter):
         self.preview = button("Preview crop", lambda: self.inspect(None, preview=True), "linkbtn")
         self.preview.hide()
         form.addLayout(row(self.thumb, self.add, self.hint, None, self.preview, self.remove))
+        self.batch_button = button("", self.review_batch, "linkbtn")
+        form.addWidget(self.batch_button)
         self.edit_tools = QWidget()
         tools_layout = QVBoxLayout(self.edit_tools)
         tools_layout.setContentsMargins(0, 0, 0, 0)
@@ -422,7 +451,9 @@ class Images(QSplitter):
         self.seed.setMaximumWidth(115)
         self.seed.setToolTip("Starting number for repeatable variations. Clear for a random start.")
         form.addLayout(row(QLabel("Runs per model", objectName="caption"), self.runs, None,
-                           QLabel("Seed", objectName="caption"), self.seed))
+                            QLabel("Seed", objectName="caption"), self.seed))
+        self.compare_settings = button("Compare settings…", self.configure_grid, "linkbtn")
+        form.addWidget(self.compare_settings)
         form.addWidget(QFrame(objectName="rule"))
         self.all = button("Select all", self.select_all, "linkbtn")
         self.browse = button("Browse && download…", lambda: self.catalog())
@@ -435,7 +466,7 @@ class Images(QSplitter):
         for i, (key, model) in enumerate(MODELS.items()):
             check = QCheckBox(model.name)
             self.models[key] = check
-            check.toggled.connect(self.update_action)
+            check.toggled.connect(self.model_changed)
             self.tuners[key] = button("", lambda _, k=key: self.tune(k), "linkbtn")
             models.addWidget(check, i, 0)
             models.addWidget(self.tuners[key], i, 1)
@@ -752,11 +783,60 @@ class Images(QSplitter):
                 if lora.currentData() == FORCEEDIT.get(key):
                     values["pab"] = preserve.isChecked()
             self.tuning[key] = values
+            self.sweep = []
             self.refresh_models()
         dialog.deleteLater()
 
     def selected(self):
         return [key for key, box in self.models.items() if box.isChecked()]
+
+    def model_changed(self):
+        self.sweep = []
+        self.update_action()
+
+    def configure_grid(self):
+        if self.sweep:
+            self.sweep = []
+            self.update_action()
+            return
+        if len(self.selected()) != 1:
+            QMessageBox.information(self, "Compare settings", "Select one model to compare its settings.")
+            return
+        key, = self.selected()
+        settings = self.tuning[key]
+        dialog = QDialog(self, windowTitle="Compare settings")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(MODELS[key].name, objectName="modelTitle"))
+        layout.addWidget(QLabel("Separate values with commas. Every combination uses the same seed."))
+        steps = QLineEdit(str(settings["steps"]), accessibleName="Step values")
+        steps.setEnabled(key != "turbo")
+        cfg = QLineEdit(f"{settings['cfg']:g}", accessibleName="Guidance values")
+        strength = QLineEdit(f"{settings.get('strength', 1):g}", accessibleName="LoRA strength values")
+        strength.setEnabled(bool(settings.get("lora")))
+        for label, field in (("Steps", steps), ("Guidance", cfg), ("LoRA strength", strength)):
+            layout.addLayout(row(QLabel(label), field))
+        note = QLabel("Example: 8, 12, 16 steps and 1, 2 guidance makes 6 images.", objectName="muted")
+        layout.addWidget(note)
+        apply = button("Use grid", dialog.accept, "primary")
+
+        def validate():
+            try:
+                options = combinations(settings, steps.text(), cfg.text(), strength.text())
+            except ValueError as error:
+                note.setText(str(error))
+                apply.setEnabled(False)
+            else:
+                note.setText(f"{len(options)} combinations · One image each, using the selected adapter if enabled.")
+                apply.setEnabled(True)
+
+        for field in (steps, cfg, strength):
+            field.textChanged.connect(validate)
+        apply.setEnabled(False)
+        layout.addLayout(row(None, button("Cancel", dialog.reject), apply))
+        if dialog.exec():
+            self.sweep = combinations(settings, steps.text(), cfg.text(), strength.text())
+            self.update_action()
+        dialog.deleteLater()
 
     def select_all(self):
         select = self.all.text() == "Select all"
@@ -773,8 +853,12 @@ class Images(QSplitter):
         self.refs.setText(f"References ({len(self.references)})…" if self.references else "References…")
         self.paint.setEnabled(not self.expand.isChecked())
         self.expand.setEnabled(not masked)
+        self.batch_button.setVisible(bool(self.batch))
+        self.batch_button.setText(f"Batch · {1 + len(self.batch)} files · Review…")
+        self.runs.setEnabled(not self.sweep)
+        self.compare_settings.setText(f"Clear grid · {len(self.sweep)} combinations" if self.sweep else "Compare settings…")
         n = len(self.selected())
-        count = sum(1 for _ in jobs(self.selected(), self.runs.value(), self.tuning))
+        count = len(self.sweep) or sum(1 for _ in jobs(self.selected(), self.runs.value(), self.tuning))
         blocked = ""
         for key in self.selected():
             name = self.tuning[key].get("lora")
@@ -799,11 +883,16 @@ class Images(QSplitter):
                 blocked = "Turn off ForceEdit protection to use masks, extra references or reduced edit strength."
             if self.models["minimax"].isChecked():
                 blocked = "MiniMax doesn’t support these edit tools."
+        if self.batch and self.models["minimax"].isChecked():
+            blocked = "MiniMax requires individual selection for each input."
+        if self.batch and masked:
+            blocked = "Paint a mask on one file at a time. Clear the mask to run this batch."
         text = bool(self.prompt.toPlainText().strip())
         available = [box for key, box in self.models.items() if key != "minimax" and box.isEnabled()]
         self.all.setText("Clear" if available and all(box.isChecked() for box in available) else "Select all")
         self.all.setEnabled(bool(available))
-        self.go.setText(f"Generate {count} images" if count > 1 else "Generate")
+        total = count * (len(self.batch) + 1)
+        self.go.setText(f"Generate {total} images" if total > 1 else "Generate")
         valid = not self.seed.text() or (self.seed.text().isdecimal() and self.seed.hasAcceptableInput())
         ratio = .25 <= w / h <= 4
         continuing = self.anchor and self.anchor[0] in self.selected() and self.tuning[self.anchor[0]].get("pab")
@@ -812,7 +901,7 @@ class Images(QSplitter):
         if missing_anchor:
             blocked = "ForceEdit reference missing. Add the PNG again to start a new sequence."
         self.go.setEnabled(bool(n and text and valid and ratio and not blocked))
-        self.save.setEnabled(text and valid and ratio and not missing_anchor)
+        self.save.setEnabled(text and valid and ratio and not missing_anchor and not self.batch)
         self.message.setToolTip("")
         self.message.setText("Use a seed from 0 to 2147483647." if not valid else
                              "Choose a canvas between 1:4 and 4:1." if not ratio else
@@ -821,6 +910,8 @@ class Images(QSplitter):
                              "Choose at least one model." if not n else
                              blocked if blocked else
                              "Changing size starts a new ForceEdit sequence." if restart else
+                             f"{len(self.batch) + 1} files · {count} per file · Same canvas and seed." if self.batch else
+                             "Every setting uses the same seed. Changing the model or tuning clears the grid." if self.sweep else
                              "Large canvas. Rendering may need more GPU memory." if w * h > 1_600_000 else
                              "Includes matching images with and without LoRA." if count > n * self.runs.value() else
                              "Each run adds 1 to the seed, shared across models." if self.runs.value() > 1 else
@@ -841,9 +932,33 @@ class Images(QSplitter):
         self.prompt.setFocus()
 
     def choose(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Add an image", "", "Images (*.jpg *.jpeg *.png *.webp *.bmp);;All files (*)")
-        if path:
-            self.attach(read_image(path))
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add images", "", "Images (*.jpg *.jpeg *.png *.webp *.bmp);;All files (*)")
+        self.load_files(paths)
+
+    def load_files(self, paths):
+        if not paths or self.active:
+            return
+        if self.attach(read_image(paths[0])):
+            self.filename = Path(paths[0]).name
+            self.batch = paths[1:]
+            self.update_action()
+
+    def review_batch(self):
+        dialog = QDialog(self, windowTitle="Batch inputs")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Each file is processed separately. Uncheck files to skip them."))
+        items = QListWidget()
+        layout.addWidget(items)
+        items.addItem("1 · " + self.filename)
+        for path in self.batch:
+            item = QListWidgetItem(Path(path).name, items)
+            item.setToolTip(path)
+            item.setCheckState(Qt.CheckState.Checked)
+        layout.addLayout(row(None, button("Cancel", dialog.reject), button("Apply", dialog.accept, "primary")))
+        if dialog.exec():
+            self.batch = [path for i, path in enumerate(self.batch, 1) if items.item(i).checkState() == Qt.CheckState.Checked]
+            self.update_action()
+        dialog.deleteLater()
 
     def paint_mask(self):
         size = self.dimensions()
@@ -983,16 +1098,16 @@ class Images(QSplitter):
             try:
                 if image.isNull():
                     raise ValueError("Couldn’t read this image. Try a PNG or JPEG.")
-                w, h = image_size(image)
+                image_size(image)
             except ValueError as error:
                 QMessageBox.warning(self, "Add image", str(error))
                 return
-            self.thumb.setPixmap(QPixmap.fromImage(image.scaled(78, 52, Qt.AspectRatioMode.KeepAspectRatio,
-                                                               Qt.TransformationMode.SmoothTransformation)))
-            self.thumb.setToolTip(f"Original: {image.width()} × {image.height()}")
         self.current = None
         self.setup_name = ""
         self.preview.hide()
+        self.batch = []
+        self.filename = ""
+        self.sweep = []
         self.pictures = {}
         self.mask = QImage()
         self.references = []
@@ -1006,19 +1121,27 @@ class Images(QSplitter):
         self.prompt.setPlaceholderText("Describe the image you want…" if clear else "What should change? What should stay the same?")
         for widget in (self.thumb, self.remove):
             widget.setVisible(not clear)
-        self.shape.clear()
-        if not clear:
-            self.shape.addItem("Auto", (w, h))
-            if min(image.width(), image.height()) >= 256 and max(image.width(), image.height()) <= 2048:
-                self.shape.addItem("Original", (image.width(), image.height()))
-        for name, size in SIZES.items():
-            self.shape.addItem(name, size)
-        self.shape.addItem("Custom")
+        self.source_sizes()
         self.preset(0)
         self.hint.setVisible(clear)
         self.refresh_models()
         if clear:
             self.display()
+        return True
+
+    def source_sizes(self):
+        image = self.source
+        self.shape.clear()
+        if not image.isNull():
+            self.thumb.setPixmap(QPixmap.fromImage(image.scaled(78, 52, Qt.AspectRatioMode.KeepAspectRatio,
+                                                               Qt.TransformationMode.SmoothTransformation)))
+            self.thumb.setToolTip(f"Original: {image.width()} × {image.height()}")
+            self.shape.addItem("Auto", image_size(image))
+            if min(image.width(), image.height()) >= 256 and max(image.width(), image.height()) <= 2048:
+                self.shape.addItem("Original", (image.width(), image.height()))
+        for name, size in SIZES.items():
+            self.shape.addItem(name, size)
+        self.shape.addItem("Custom")
 
     def open_folder(self):
         path = self.current or self.store
@@ -1036,6 +1159,8 @@ class Images(QSplitter):
                 info = json.loads(path.read_text(encoding="utf-8"))
                 name = info.get("name") or info.get("setup") or " ".join(info["prompt"].split())
                 label = "Saved setup" if info.get("name") else info["date"]
+                if info.get("filename") and not info.get("name"):
+                    name = info["filename"] + " · " + name
                 if info.get("results"):
                     keys = list(info["results"])
                     label += "  ·  " + (f"{len(keys)} images" if len(keys) > 1 else MODELS[keys[0].partition("-")[0]].name)
@@ -1090,6 +1215,9 @@ class Images(QSplitter):
                 self.preset(info.get("shape", 0))
             for key, box in self.models.items():
                 box.setChecked(box.isEnabled() and key in info["models"] and key != "minimax")
+            self.filename = info.get("filename", "")
+            self.sweep = info.get("grid", []) if len(self.selected()) == 1 else []
+            self.update_action()
             self.current = path.parent
             self.info = info
             self.setup_name = info.get("name") or info.get("setup", "")
@@ -1102,14 +1230,18 @@ class Images(QSplitter):
         if ok and name.strip() and self.snapshot(name.strip()):
             self.setup_name = name.strip()
 
-    def snapshot(self, name=""):
+    def snapshot(self, name="", *, batch_seed=None):
         now = datetime.now()
         folder = self.store / now.strftime("%Y%m%d-%H%M%S-%f")
-        seed = self.seed.text() or ("" if name else secrets.randbelow(2**31))
+        seed = batch_seed if batch_seed is not None else self.seed.text() or ("" if name else secrets.randbelow(2**31))
         info = {"name": name, "setup": self.setup_name, "date": now.strftime("%d %b  %H:%M"),
                 "prompt": self.prompt.toPlainText(), "models": self.selected(),
                 "size": self.dimensions(), "runs": self.runs.value(), "tuning": self.tuning.copy(),
                 "seed": seed, "edit": not self.source.isNull(), "results": {}}
+        if self.sweep:
+            info.update(grid=self.sweep, runs=len(self.sweep))
+        if self.filename:
+            info["filename"] = self.filename
         try:
             folder.mkdir(parents=True)
             if info["edit"] and not self.source.save(str(folder / "input.png")):
@@ -1136,6 +1268,12 @@ class Images(QSplitter):
     def result_title(self, name):
         key, _, run = name.removesuffix("-base").partition("-")
         title = MODELS[key].name
+        if self.info.get("grid"):
+            settings = result_settings(self.info, name)
+            title += f"  ·  {settings['steps']} steps · Guidance {settings['cfg']:g}"
+            if settings.get("lora"):
+                title += f" · LoRA {settings['strength']:g}×"
+            return title
         if self.info.get("runs", 1) > 1:
             title += f"  ·  Run {run or 1}"
         if name.endswith("-base"):
@@ -1496,14 +1634,42 @@ class Images(QSplitter):
         saved = self.snapshot()
         if not saved:
             return
+        self.file_count = len(self.batch) + 1
+        self.batch_saved = 0
+        self.prepare_run(saved)
+        self.start_engine(self.next_model, clear=True)
+
+    def prepare_run(self, saved):
         self.current, self.info = saved
         self.state.setText("Starting local engine…")
-        self.queue = list(jobs(self.info["models"], self.info["runs"], self.info["tuning"]))
+        if self.sweep:
+            self.queue = [(self.info["models"][0], i, False) for i in range(len(self.sweep))]
+        else:
+            self.queue = list(jobs(self.info["models"], self.info["runs"], self.info["tuning"]))
         self.total = len(self.queue)
         self.reference = None
         self.inputs = {}
         self.area = self.mask
-        self.start_engine(self.next_model, clear=True)
+
+    def advance_batch(self):
+        path = self.batch[0]
+        source = read_image(path)
+        if source.isNull() or not .25 <= source.width() / source.height() <= 4:
+            raise ValueError(f"Cannot use {path}. Check the file and aspect ratio.")
+        if self.expand.isChecked() and self.dimensions() == proportional_size(source, self.wide.value()):
+            raise ValueError(f"{path} already fits the canvas. There are no edges to extend.")
+        previous = self.info
+        self.batch.pop(0)
+        self.source = source
+        self.filename = Path(path).name
+        self.source_sizes()
+        self.set_size(*previous["size"])
+        saved = self.snapshot(batch_seed=previous["seed"])
+        if not saved:
+            raise OSError("Couldn’t save the next batch input.")
+        self.batch_saved += len(previous["results"])
+        self.prepare_run(saved)
+        self.display()
 
     def start_engine(self, ready, *, clear=False):
         self.errors = []
@@ -1573,6 +1739,11 @@ class Images(QSplitter):
                 self.stream.open(QUrl(f"ws://127.0.0.1:{self.engine.port}/ws?clientId={self.engine.client}"))
 
     def next_model(self, error=None):
+        if self.batch and not (self.queue or self.errors or error or self.cancelled.is_set()):
+            try:
+                self.advance_batch()
+            except (OSError, ValueError) as problem:
+                error = problem
         if error or self.cancelled.is_set() or not self.queue:
             self.finish(error)
             return
@@ -1581,9 +1752,10 @@ class Images(QSplitter):
         name = f"{key}-{run + 1}" if run else key
         if base:
             name += "-base"
-        seed = (int(self.info["seed"]) + run) % 2**31
+        seed = (int(self.info["seed"]) + (0 if self.sweep else run)) % 2**31
         suffix = "  ·  Shared engine" if self.engine.shared else ""
-        self.state.setText(f"{self.total - len(self.queue)}/{self.total}  ·  {self.result_title(name)}{suffix}")
+        file = f"File {self.file_count - len(self.batch)}/{self.file_count}  ·  " if self.file_count > 1 else ""
+        self.state.setText(f"{file}{self.total - len(self.queue)}/{self.total}  ·  {self.result_title(name)}{suffix}")
         self.stage = "Waiting for engine" if self.engine.shared else "Preparing"
         self.first_step = None
         self.progress_bar.setRange(0, 0)
@@ -1677,8 +1849,8 @@ class Images(QSplitter):
         self.arrange(regroup=True)
         if not self.info["results"]:
             self.display()
-        count = len(self.info["results"])
-        seed_label = "First seed" if self.info["runs"] > 1 else "Seed"
+        count = self.batch_saved + len(self.info["results"])
+        seed_label = "First seed" if self.info["runs"] > 1 and not self.sweep else "Seed"
         message = f"Saved {count}  ·  {seed_label} {self.info['seed']}" if count else ""
         if self.cancelled.is_set() and (not error or isinstance(error, InterruptedError)):
             message = f"Cancelled. {count} saved."
