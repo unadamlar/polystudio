@@ -46,6 +46,7 @@ FIBO = ("Comfy-Org/Fibo-2.0", "4742d4bec410034142c8e65559e5f00c6f29eccb")
 MING = ("Comfy-Org/Ming-Image", "6d403d8d73dcad7de33d60c856ceeb1e6a90e591")
 QWEN_REPO = ("Comfy-Org/Qwen-Image-2.1", "aacf31a6d48e707f352ecba714cee0680da3479b")
 FLUX = ("mosche-brain/FLUX.3-image-klein-int8-convrot", "345c34613290d655ec25961f00f9bf92857e614d")
+UPSCALER = "RealESRGAN_x4plus.safetensors"
 FILES = {
     MODELS["flux"].weights: (FLUX, 5827874779, "847d8933548afd93df4af2cac2498e70891bf28d9dae06d695f536992e168fe2"),
     MODELS["fibo"].weights: (FIBO, 8408562474, "063dd397395809fd22234c6bd32932cfcb22619f4d2282bdbf1dc58c406fe325"),
@@ -223,7 +224,7 @@ class Engine:
         paths = self.root / "paths.yaml"
         paths.write_text(json.dumps({"studio": {"base_path": str(install.models), "is_default": True,
                                                    "diffusion_models": "diffusion_models", "text_encoders": "text_encoders",
-                                                    "vae": "vae", "loras": "loras"}}))
+                                                    "vae": "vae", "loras": "loras", "upscale_models": "upscale_models"}}))
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
@@ -254,6 +255,20 @@ class Engine:
     def render(self, key, prompt, width, height, seed, reference, cancelled, **settings):
         self.check()
         graph = workflow(key, prompt, width, height, seed, reference, **settings)
+        return self.execute(graph, cancelled)
+
+    def upscale(self, png, cancelled):
+        self.check()
+        graph = {
+            "source": {"class_type": "LoadImage", "inputs": {"image": self.upload(png)}},
+            "upscaler": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": UPSCALER}},
+            "upscale": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["upscaler", 0],
+                                                                        "image": ["source", 0]}},
+            "save": {"class_type": "PreviewImage", "inputs": {"images": ["upscale", 0]}},
+        }
+        return self.execute(graph, cancelled)
+
+    def execute(self, graph, cancelled):
         start = time.monotonic()
         job = self.request("/prompt", {"prompt": graph, "client_id": self.client})["prompt_id"]
         while not cancelled.wait(.5):

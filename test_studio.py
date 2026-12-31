@@ -516,6 +516,31 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(p.go.isEnabled())
         self.assertIn("Missing LoRA", p.message.text())
 
+    def test_upscale_saves_a_separate_copy_and_keeps_the_batch(self):
+        p = self.image_page()
+        p.prompt.setPlainText("Boat")
+        p.set_size(256, 256)
+        p.stream = mock.Mock()
+        p.engine = mock.Mock(process=None, shared=False)
+        p.engine.start.return_value = None
+        image = p.store / "output.png"
+        QImage(256, 256, QImage.Format.Format_RGB32).save(str(image))
+        p.engine.render.return_value = image.read_bytes(), 1.
+        p.background.run = lambda fn, done: done(fn())
+        p.go.click()
+        model = p.install.models / "upscale_models" / images.UPSCALER
+        model.parent.mkdir()
+        model.touch()
+        original = p.pictures["flux"].read_bytes()
+        QImage(1024, 1024, QImage.Format.Format_RGB32).save(str(image))
+        p.engine.upscale.return_value = image.read_bytes(), 2.
+        p.upscale("flux", QImage.fromData(original).size())
+        self.assertEqual(p.large_path("flux").read_bytes(), image.read_bytes())
+        self.assertEqual(p.pictures["flux"].read_bytes(), original)
+        self.assertEqual(p.engine.render.call_count, 1)
+        self.assertFalse(p.active)
+        self.assertIn("1024 × 1024", p.message.text())
+
     def test_cancel_repeats_keeps_finished_images_and_stops_queue(self):
         p = self.image_page()
         p.prompt.setPlainText("Boat")

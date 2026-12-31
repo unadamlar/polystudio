@@ -39,6 +39,8 @@ Open **steps · LoRA…** to select a local style or editing adapter. Adjust its
 
 If the canvas would crop your reference, **Fit full image** adjusts the dimensions to keep the whole scene. Click a result to compare it with the original or choose another result at the top left. Hold **Space** for the comparison image, or choose **Slider** to drag a divider. Scroll to zoom, drag to pan and use the arrow keys to switch results. **Edit this image** starts one edit with that result’s size, model, tuning and seed.
 
+**Upscale 4×** uses Real-ESRGAN to save a larger PNG next to the selected result. It keeps the original and does not run the prompt again. Use **View 4×** to open the larger copy.
+
 **Save setup…** keeps a named starting point in the sidebar. Runs are saved automatically in **Pictures/PolyStudio**. Choose **Open folder** to find the PNGs.
 
 ## Use a model in another app

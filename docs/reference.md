@@ -170,6 +170,10 @@ Open **steps · LoRA…** beside the model. A LoRA modifies the model’s style 
 - [Fibo Dev Anime](https://huggingface.co/axiomofmind/Fibo-2.0-anime-lora) uses the ComfyUI file at strength 0.7. Example: `{"short_description":"A red sailboat on a quiet lake at twilight","style_medium":"fibo_seinen_style, detailed anime illustration"}`. Non-commercial under the linked Fibo terms; check BRIA’s terms before commercial use.
 - [Qwen Image 2.1 Camera Angles](https://huggingface.co/gribbliest/qwen-image-2.1-qma-camera-angles) uses regular Qwen, a reference image and a prompt such as `<qma> front-left quarter view low-angle shot close-up`. The author recommends strength 1, 30 steps and guidance 3.
 
+### Upscaling a result
+
+**Upscale 4×** in the image viewer uses [Real-ESRGAN x4plus](https://huggingface.co/Comfy-Org/Real-ESRGAN/tree/5fd49b7b278836f48af63ecd314d0f98ab336105). It requires `upscale_models/RealESRGAN_x4plus.safetensors` in the configured models folder. The upscaler processes the saved PNG in tiles. It estimates finer detail and may change textures. The `-4x.png` copy has four times the width and height. **View 4×** opens it in your system image viewer.
+
 ## Benchmark a model
 
 Open **Benchmarks** and pick a model and runtime from the dropdown. Choose **Short** (about 512 prompt tokens), **Long** (about 8,192), or **Both**. Open **Options** to adjust prompt sizes, output limit and runs, or add a benchmark name and a short note.

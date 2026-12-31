@@ -13,6 +13,7 @@ from PyQt6.QtCore import (
     QIODevice,
     QPointF,
     QRectF,
+    QSaveFile,
     QSettings,
     QSize,
     QStandardPaths,
@@ -60,7 +61,7 @@ from PyQt6.QtWidgets import (
 )
 
 from image_catalog import Catalog
-from image_engine import MODELS, Engine, Installation
+from image_engine import MODELS, UPSCALER, Engine, Installation
 from installer import Background
 from look import icon
 
@@ -1075,6 +1076,7 @@ class Images(QSplitter):
         mode = QComboBox(accessibleName="Comparison mode")
         mode.addItems(["Side by side", "Slider", "Result"])
         meta = QLabel(objectName="muted")
+        upscale = button("Upscale 4×", lambda: dialog.done(3))
         hint = QLabel(objectName="muted")
         layout.addLayout(row(against, None, hint, None, title, meta))
         layout.addWidget(canvas, 1)
@@ -1113,6 +1115,8 @@ class Images(QSplitter):
             meta.setText(f"{image.width()} × {image.height()}")
             if key:
                 details.setText(self.result_details(key))
+                upscale.setText("View 4×" if self.large_path(key).is_file() else "Upscale 4×")
+                upscale.setToolTip(f"Real-ESRGAN · {image.width() * 4} × {image.height() * 4} · Separate PNG in this run’s folder")
             if compare:
                 against.model().item(against.findData(previous)).setEnabled(True)
                 if against.currentData() == key:
@@ -1155,6 +1159,8 @@ class Images(QSplitter):
             if path and not canvas.image.save(path, "PNG"):
                 QMessageBox.warning(dialog, "Save image", "Couldn’t write the image.")
         actions.addWidget(button("Save as…", save_as))
+        actions.addWidget(upscale)
+        upscale.setVisible(bool(key and not self.active))
         if key and not self.active:
             actions.addWidget(button("Edit this image", lambda: dialog.done(2), "primary"))
         actions.addWidget(button("Close", dialog.reject))
@@ -1163,7 +1169,10 @@ class Images(QSplitter):
             for widget in [dialog, *dialog.findChildren(QWidget)]:
                 widget.installEventFilter(canvas)
         dialog.resize(self.window().size() - QSize(60, 80))
-        if dialog.exec() == 2:
+        action = dialog.exec()
+        if action == 3:
+            self.upscale(key, canvas.image.size())
+        elif action == 2:
             model = key.partition("-")[0]
             self.tuning = defaults()
             self.tuning[model] = result_settings(self.info, key)
@@ -1177,18 +1186,71 @@ class Images(QSplitter):
             self.prompt.setFocus()
         dialog.deleteLater()
 
-    def generate(self):
-        for field in (self.wide, self.high, self.runs):
-            field.interpretText()
-        if self.active or not self.go.isEnabled():
-            return
+    def engine_available(self):
         srv = self.host.srv
         if self.host.busy() or (srv.get("source") and (srv.get("health") or {}).get("loaded") is not False):
             QMessageBox.information(self, "Images", "Finish the current task and stop the chat model in My models first.")
-            return
+            return False
         if self.install.problem():
             self.refresh_models()
             self.configure()
+            return False
+        return True
+
+    def large_path(self, key):
+        return self.current / f"{key}-4x.png"
+
+    def upscale(self, key, size):
+        path = self.large_path(key)
+        if path.is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+            return
+        if self.active or not self.engine_available():
+            return
+        if not (self.install.models / "upscale_models" / UPSCALER).is_file():
+            QMessageBox.information(self, "Upscale 4×",
+                                    f"Put {UPSCALER} from Comfy-Org/Real-ESRGAN in {self.install.models / 'upscale_models'}.")
+            return
+        original = self.pictures[key]
+        target = size * 4
+        self.state.setText(f"Real-ESRGAN  ·  {target.width()} × {target.height()}")
+
+        def render():
+            png, _ = self.engine.upscale(original.read_bytes(), self.cancelled)
+            if self.cancelled.is_set():
+                raise InterruptedError
+            if QImage.fromData(png).size() != target:
+                raise OSError("Real-ESRGAN returned an unexpected size.")
+            output = QSaveFile(str(path))
+            if (not output.open(QIODevice.OpenModeFlag.WriteOnly) or output.write(png) != len(png)
+                    or not output.commit()):
+                raise OSError(output.errorString())
+
+        def done(error):
+            self.stop_engine_task(error)
+            if self.cancelled.is_set() and not path.exists():
+                message = "Upscaling cancelled."
+            elif error:
+                message = f"Upscaling failed: {error}"
+            else:
+                message = f"Saved {path.name} · {target.width()} × {target.height()}. Open folder to view."
+            self.message.setText(message)
+            self.message.show()
+            self.finished.emit()
+
+        def ready(error):
+            if error or self.cancelled.is_set():
+                done(error)
+                return
+            self.connect_stream()
+            self.background.run(render, done)
+
+        self.start_engine(ready)
+
+    def generate(self):
+        for field in (self.wide, self.high, self.runs):
+            field.interpretText()
+        if self.active or not self.go.isEnabled() or not self.engine_available():
             return
         for key in self.selected():
             if self.install.missing(key):
@@ -1208,18 +1270,23 @@ class Images(QSplitter):
         self.state.setText("Starting local engine…")
         self.queue = list(jobs(self.info["models"], self.info["runs"], self.info["tuning"]))
         self.total = len(self.queue)
+        self.reference = None
+        self.start_engine(self.next_model, clear=True)
+
+    def start_engine(self, ready, *, clear=False):
         self.errors = []
+        self.first_step = None
         self.idle.stop()
         self.cancelled.clear()
         self.set_active(True)
-        self.display()
+        if clear:
+            self.display()
         self.progress_bar.setRange(0, 0)
         self.stage = "Connecting to ComfyUI" if self.port else "Starting ComfyUI"
         self.started = time.monotonic()
         self.tick()
         self.clock.start()
-        self.reference = None
-        self.background.run(lambda: self.engine.start(self.install, self.cancelled, self.port), self.next_model)
+        self.background.run(lambda: self.engine.start(self.install, self.cancelled, self.port), ready)
 
     def set_active(self, active):
         self.active = active
@@ -1244,7 +1311,8 @@ class Images(QSplitter):
         data = event["data"]
         if event["type"] == "progress":
             step, total = data["value"], data["max"]
-            self.stage = f"Step {step}/{total}  ·  {step * 100 // max(total, 1)}%"
+            label = "Tile" if data.get("node") == "upscale" else "Step"
+            self.stage = f"{label} {step}/{total}  ·  {step * 100 // max(total, 1)}%"
             if step == 1:
                 self.first_step = time.monotonic()
             elif self.first_step and 1 < step < total:
@@ -1254,15 +1322,13 @@ class Images(QSplitter):
             self.progress_bar.setValue(data["value"])
         elif event["type"] == "executing":
             phase = {"model": "Loading model", "lora": "Applying LoRA", "clip": "Loading prompt encoder", "text": "Reading prompt",
+                     "upscaler": "Loading Real-ESRGAN", "upscale": "Upscaling 4×",
                      "source": "Reading image", "condition": "Reading image", "sample": "Starting render",
                      "decode": "Decoding image", "save": "Saving image"}
             self.stage = phase.get(data.get("node"), self.stage)
         self.tick()
 
-    def next_model(self, error=None):
-        if error or self.cancelled.is_set() or not self.queue:
-            self.finish(error)
-            return
+    def connect_stream(self):
         if self.stream is None:
             try:
                 from PyQt6.QtWebSockets import QWebSocket
@@ -1272,6 +1338,12 @@ class Images(QSplitter):
                 self.stream = QWebSocket()
                 self.stream.textMessageReceived.connect(self.progress)
                 self.stream.open(QUrl(f"ws://127.0.0.1:{self.engine.port}/ws?clientId={self.engine.client}"))
+
+    def next_model(self, error=None):
+        if error or self.cancelled.is_set() or not self.queue:
+            self.finish(error)
+            return
+        self.connect_stream()
         key, run, base = self.queue.pop(0)
         name = f"{key}-{run + 1}" if run else key
         if base:
@@ -1336,7 +1408,7 @@ class Images(QSplitter):
 
         self.background.run(render, done)
 
-    def finish(self, error):
+    def stop_engine_task(self, error):
         self.clock.stop()
         stopped = self.cancelled.is_set()
         if self.engine.shared or stopped or error or self.errors:
@@ -1345,14 +1417,17 @@ class Images(QSplitter):
             self.idle.start()
             self.state.setText("Local  ·  Ready")
         self.set_active(False)
+        self.update_action()
+
+    def finish(self, error):
+        self.stop_engine_task(error)
         self.arrange(regroup=True)
         if not self.info["results"]:
             self.display()
-        self.update_action()
         count = len(self.info["results"])
         seed_label = "First seed" if self.info["runs"] > 1 else "Seed"
         message = f"Saved {count}  ·  {seed_label} {self.info['seed']}" if count else ""
-        if stopped and (not error or isinstance(error, InterruptedError)):
+        if self.cancelled.is_set() and (not error or isinstance(error, InterruptedError)):
             message = f"Cancelled. {count} saved."
         elif error or self.errors:
             if error:
