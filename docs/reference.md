@@ -263,6 +263,8 @@ If none is found, Studio opens without PolyStrata. You can add it later under **
 
 Open **Runtimes** to see **Updates** first, followed by **Installed** and **More runtimes**. Empty groups stay hidden. **Check for updates** refreshes all three runtimes without installing anything.
 
+Start individual updates side by side, or choose **Update all…** when at least two installed runtimes have updates. Review the warnings and choose the llama.cpp build, if included, before any updates start. New installs and retries stay separate. You can generate or upscale images during updates, start updates during image generation, and use models on runtimes that aren’t updating.
+
 Use **⋯ → Installation details** to see versions and paths. The same menu lets you choose an existing installation. If a check fails, choose **Retry check** on that runtime. When GitHub limits checks, the button shows the local time you can retry.
 
 Choose **See changes** beside an available update to see incoming PolyStrata commit titles or recent llama.cpp release titles up to the selected build. The llama.cpp preview uses the six most recent GitHub releases plus the tested build when available, so older changes may be missing.

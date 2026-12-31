@@ -2017,7 +2017,7 @@ class Images(QSplitter):
 
     def engine_available(self):
         srv = self.host.srv
-        if self.host.busy() or (srv.get("source") and (srv.get("health") or {}).get("loaded") is not False):
+        if self.host.maintenance_busy() or (srv.get("source") and (srv.get("health") or {}).get("loaded") is not False):
             QMessageBox.information(self, "Images", "Finish the current task and stop the chat model in My models first.")
             return False
         if self.install.problem():

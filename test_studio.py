@@ -30,7 +30,7 @@ os.environ.update(POLYSTRATA_UNIT="polystrata-test", POLYSTRATA_DIR=str(ROOT), X
                   XDG_CACHE_HOME=str(SANDBOX / "cache"), QT_QPA_PLATFORM="offscreen")
 sys.path.insert(0, str(HERE))
 
-from PyQt6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PyQt6.QtCore import QPoint, QPointF, Qt, QTimer  # noqa: E402
 from PyQt6.QtGui import QContextMenuEvent, QImage, QWheelEvent  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
@@ -2225,6 +2225,7 @@ class StudioTest(unittest.TestCase):
 
     def test_runtime_note_names_the_blocking_download(self):
         w = self.w
+        w.checked_server = ""
         for run, name in ((w.llama_run, "llama.cpp"), (w.strata_run, "Strata"), (w.studio_run, "PolyStudio")):
             run.fetching = True
             w.update_buttons()
@@ -2235,6 +2236,107 @@ class StudioTest(unittest.TestCase):
             w.update_buttons()
             self.assertTrue(w.poly_update.isEnabled())
             self.assertTrue(w.runtime_note.isHidden())
+
+    def test_update_all_confirms_once_and_images_can_start_during_all_three(self):
+        w = self.w
+        images = self.image_page()
+        build = M.updates.TESTED_LLAMA + 1
+        report = {"control": {"status": "available"}, "engine": {"status": "current"}, "hardware": {}}
+        with mock.patch.object(llamacpp, "executable", return_value="server"), \
+                mock.patch.object(M.strata, "executable", return_value="terminal"), \
+                mock.patch.object(w.background, "run") as worker, mock.patch.object(M, "start_setup") as setup, \
+                mock.patch.object(I, "start_group") as start, mock.patch.object(QMessageBox, "information") as info:
+            w.check_llama()
+            worker.call_args.args[1](build - 1)
+            worker.call_args.args[1]((build, {build: {"CPU": {"size": 2000000}}}, {}))
+            w.check_poly()
+            worker.call_args.args[1]("v1")
+            worker.call_args.args[1](("Update available", "v2", []))
+            w.strata_checked("terminal", "v1", report)
+            self.assertFalse(w.update_all_btn.isHidden())
+            worker.reset_mock()
+            QTimer.singleShot(0, lambda: app.activeModalWidget().reject())
+            w.update_all_btn.click()
+            self.assertFalse(w.busy())
+            worker.assert_not_called()
+            labels = []
+
+            def accept():
+                dialog = app.activeModalWidget()
+                labels.append(dialog.labelText())
+                dialog.accept()
+
+            QTimer.singleShot(0, accept)
+            w.update_all_btn.click()
+            self.assertIn("hasn’t been tested", labels[0])
+            self.assertIn("hasn’t been verified", labels[0])
+            self.assertIn("Strata Terminal", labels[0])
+            setup.assert_called_once_with(w.proc, M.ROOT, "--update")
+            start.assert_called_once()
+            worker.assert_called_once()
+            self.assertTrue(w.proc and w.strata_run.running() and w.llama_run.running())
+            self.assertTrue(w.update_all_btn.isHidden())
+            for button in (w.llama_update, w.strata_update, w.poly_update, w.start_btn, w.update_btn):
+                self.assertFalse(button.isEnabled())
+            images.prompt.setPlainText("Sailboat")
+            with mock.patch.object(images.background, "run") as render:
+                images.go.click()
+                render.assert_called_once()
+                self.assertTrue(images.active)
+            info.assert_not_called()
+            w.llama_run.stop()
+            worker.call_args.args[1](InterruptedError())
+            self.assertTrue(images.active and w.proc and w.strata_run.running())
+            self.assertTrue(w.llama_update.isEnabled())
+
+    def test_update_during_image_generation_excludes_installs_and_failed_checks(self):
+        w = self.w
+        images = self.image_page()
+        images.prompt.setPlainText("Sailboat")
+        with mock.patch.object(images.background, "run"), mock.patch.object(w.background, "run") as worker, \
+                mock.patch.object(M.strata, "executable", return_value="terminal"), \
+                mock.patch.object(llamacpp, "executable", return_value=""), mock.patch.object(M, "start_setup"):
+            images.go.click()
+            self.assertTrue(images.active)
+            self.assertTrue(w.check_btn.isEnabled())
+            w.check_poly()
+            worker.call_args.args[1]("v1")
+            worker.call_args.args[1](("Update available", "v2", []))
+            w.check_llama()
+            worker.call_args.args[1]((123, {123: {"CPU": {"size": 200}}}, {}))
+            w.strata_checked("terminal", "v1", OSError("offline"))
+            self.assertEqual(w.pending_runtime_updates(), {"poly"})
+            self.assertTrue(w.update_all_btn.isHidden())
+            w.poly_update.click()
+            self.assertTrue(w.proc and images.active)
+            self.assertFalse(w.llama_update.isEnabled())
+            self.assertFalse(w.strata_update.isEnabled())
+
+    def test_individual_updates_leave_other_runtimes_usable(self):
+        w = self.w
+        report = {"control": {"status": "available"}, "engine": {"status": "current"}, "hardware": {}}
+        with mock.patch.object(M.strata, "executable", return_value="terminal"), \
+                mock.patch.object(I, "start_group"), mock.patch.object(M, "start_setup"), \
+                mock.patch.object(w.background, "run") as worker:
+            w.strata_checked("terminal", "v1", report)
+            w.check_poly()
+            worker.call_args.args[1]("v1")
+            worker.call_args.args[1](("Update available", "v2", []))
+            self.answers.append(No)
+            w.update_all_btn.click()
+            self.assertFalse(w.busy())
+            w.strata_update.click()
+            self.assertTrue(w.strata_run.running())
+            self.assertFalse(w.strata_update.isEnabled())
+            self.assertTrue(w.start_btn.isEnabled())
+            self.row.set("2048")
+            self.assertTrue(w.save_btn.isEnabled())
+            w.poly_update.click()
+            self.assertTrue(w.proc and w.strata_run.running())
+            self.assertFalse(w.start_btn.isEnabled())
+            self.assertFalse(w.save_btn.isEnabled())
+            self.assertFalse(w.busy(llamacpp))
+            self.assertIn("Updating Strata", w.setup_log.toPlainText())
 
     def test_updates_are_independent_and_polystrata_setup_leaves_llama_running(self):
         w = self.w

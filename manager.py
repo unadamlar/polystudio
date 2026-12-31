@@ -1614,10 +1614,19 @@ class Manager(QWidget):
         return ({k: v for k, v in rows.items() if self.loaded[0][k] != v},
                 self.other.toPlainText() if other != self.loaded[1] else None)
 
-    def busy(self):
-        """Work that holds Studio: an update or import, a compile, a benchmark or saving the chat cache."""
-        return (self.images.active or self.launching is not None or self.flushing or self.proc is not None or self.pictures_run.running() or self.draft_run.running()
-                or self.llama_run.running() or self.strata_run.running() or self.studio_run.running() or self.benchmarks.active())
+    def maintenance_busy(self):
+        """Tasks that can't overlap runtime updates or image generation."""
+        return (self.launching is not None or self.flushing or self.pictures_run.running()
+                or self.draft_run.running() or self.studio_run.running() or self.benchmarks.active()
+                or (self.proc is not None and not self.updating_poly)
+                or (self.llama_run.running() and not self.checked_server) or self.strata_run.fetching)
+
+    def busy(self, backend=None, *, include_images=True):
+        """Model actions only wait for updates to their own runtime."""
+        return ((include_images and self.images.active) or self.maintenance_busy()
+                or (backend in (None, polystrata) and self.proc is not None)
+                or (backend in (None, llamacpp) and self.llama_run.running())
+                or (backend in (None, strata) and self.strata_run.running()))
 
     def downloading(self):
         """A model download or install is running. The rest of Studio stays usable meanwhile."""
@@ -2102,7 +2111,7 @@ class Manager(QWidget):
         self.only_off_rec.setText(f"Not recommended ({m})")
         summary = "Using defaults" if not n else "1 setting differs from default" if n == 1 else f"{n} settings differ from defaults"
         self.summary.setText("<b>Unsaved changes</b>" if dirty else summary)
-        self.save_btn.setEnabled(dirty and not self.busy())
+        self.save_btn.setEnabled(dirty and not self.busy(runtime(self.selected()[1])))
         self.revert_btn.setEnabled(dirty)
         self.show_restart()
         self.refilter()
@@ -2374,7 +2383,8 @@ class Manager(QWidget):
         self.restart_text.setText("This model is running. Your changes take effect when it restarts." if why == "unsaved"
                                   else "Saved. The running model still uses the settings it started with.")
         self.restart_btn.setText("Save and restart" if why == "unsaved" else "Restart now")
-        self.restart_btn.setEnabled(not self.busy() and not problems(self.selected()[1]))
+        c = self.selected()[1]
+        self.restart_btn.setEnabled(not self.busy(runtime(c)) and not problems(c))
 
     def restart(self):
         if self.dirty() and not self.save():
@@ -2479,11 +2489,11 @@ class Manager(QWidget):
         return context_limit(c), ""
 
     def start(self, *, path=None, saved=False):
-        if self.images.active:
+        p, c = self.by_name(path.name) if path else self.selected()
+        if self.busy(runtime(c)):
             return False
         if self.images.engine.process:
             self.images.release()
-        p, c = self.by_name(path.name) if path else self.selected()
         if not c or problems(c) or self.launching:
             return
         if not saved and p == self.selected()[0] and self.dirty():
@@ -2871,6 +2881,7 @@ class Manager(QWidget):
     def update_buttons(self):
         p, c = self.selected()
         busy = self.busy()
+        model_busy = self.busy(runtime(c))
         installing = busy or self.downloading()            # updates and switches wait for installs too
         src, loaded = self.srv.get("source"), self.srv.get("loaded")
         if not self.srv.get("running") or not loaded or not p:
@@ -2888,12 +2899,12 @@ class Manager(QWidget):
         self.stop_btn.setVisible(show_stop and not self.launching)
         self.cancel_launch.setVisible(bool(self.launching))
         self.cancel_launch.setEnabled(bool(self.launching and not self.launching.cancelled))
-        self.start_btn.setEnabled(bool(c) and not issues and not busy)
+        self.start_btn.setEnabled(bool(c) and not issues and not model_busy)
         self.start_btn.setToolTip("\n".join(issues))
-        self.stop_btn.setEnabled(bool(src) and not busy)
+        self.stop_btn.setEnabled(bool(src) and not self.busy(runtime(self.srv)))
         self.chat_btn.setEnabled(bool(self.srv.get("health")))
         self.flush_btn.setVisible(bool(self.srv.get("can_flush")))
-        self.flush_btn.setEnabled(not busy)
+        self.flush_btn.setEnabled(not self.busy(runtime(self.srv)))
         self.flush_btn.setText("Saving chat cache…" if self.flushing else "Save chat cache to disk")
         self.discover.reuse.setEnabled(not busy)
         self.add_runtime.setEnabled(not installing)
@@ -2906,30 +2917,39 @@ class Manager(QWidget):
         self.changes.setVisible(show_update)
         self.update_btn.setVisible(show_update)
         self.app_check_btn.setEnabled(not self.proc and not self.checking and not self.studio_run.running())
-        self.check_btn.setEnabled(not busy and not self.runtime_checks)
+        checking_blocked = self.busy(include_images=False)
+        self.check_btn.setEnabled(not checking_blocked and not self.runtime_checks)
         limited = self.llama_retry_at > time.time()
-        self.llama_row.retry.setEnabled(not busy and not limited)
+        self.llama_row.retry.setEnabled(not checking_blocked and not limited)
         self.llama_row.retry.setText(time.strftime("Retry at %H:%M:%S", time.localtime(self.llama_retry_at))
                                  if limited else "Retry check")
-        self.poly_row.retry.setEnabled(not busy)
-        self.strata_row.retry.setEnabled(not busy)
+        self.poly_row.retry.setEnabled(not checking_blocked)
+        self.strata_row.retry.setEnabled(not checking_blocked)
         self.channel.setEnabled(not busy and not self.checking)
-        self.poly_update.setEnabled(not installing and "poly" not in self.runtime_checks and (self.poly_installed or not src))
-        for button in (self.llama_update, self.llama_target):
-            button.setEnabled(not installing and not src and "llama" not in self.runtime_checks)
+        ready = not self.maintenance_busy() and not self.downloading()
+        can_install = not installing and not src
+        pending = self.pending_runtime_updates()
+        self.update_all_btn.setVisible(len(pending) > 1 and not self.runtime_checks)
+        self.update_all_btn.setEnabled(ready and not src and len(pending) > 1 and not self.runtime_checks)
+        self.poly_update.setEnabled("poly" not in self.runtime_checks and
+                                    (ready and not self.proc if self.poly_installed else can_install))
+        self.llama_update.setEnabled("llama" not in self.runtime_checks and
+                                     (ready and not src if "llama" in pending else can_install))
+        self.llama_target.setEnabled(self.llama_update.isEnabled())
+        self.strata_update.setEnabled("strata" not in self.runtime_checks and
+                                      (ready and not src if "strata" in pending else can_install))
         for button in (self.choose_server, self.poly_folder, self.poly_install):
-            button.setEnabled(not installing and not src)
-        for button in (self.choose_strata_action, self.strata_update):
-            button.setEnabled(not installing and not src and "strata" not in self.runtime_checks)
-        reason = ("Wait for llama.cpp to finish before starting another update." if self.llama_run.running() else
-                  "Wait for Strata to finish before starting another update." if self.strata_run.running() else
+            button.setEnabled(can_install)
+        self.choose_strata_action.setEnabled(can_install and "strata" not in self.runtime_checks)
+        reason = ("Wait for llama.cpp to finish installing." if self.llama_run.running() and not self.checked_server else
+                  "Wait for Strata to finish installing." if self.strata_run.fetching else
                   "Wait for the PolyStudio update to finish." if self.studio_run.running() else
                   "Wait for downloads to finish before installing or updating." if self.downloading() else
-                  "Wait for the current task to finish before installing or updating." if busy else
+                  "Wait for the current task to finish before installing or updating." if not ready else
                   "Stop the server to change installations or update llama.cpp or Strata." if src else "")
         self.runtime_note.setText(reason)
         self.runtime_note.setVisible(bool(reason))
-        self.remove_btn.setEnabled(bool(c) and not busy)
+        self.remove_btn.setEnabled(bool(c) and not model_busy)
         m = model_path(c) if c else None
         mp = Path(m) if m else None
         can_open = bool(mp and (mp.exists() or mp.parent.is_dir()))
@@ -2940,8 +2960,8 @@ class Manager(QWidget):
             f"Model folder not found: {mp.parent}" if mp else ""
         )
         self.pictures.setEnabled(not installing)
-        self.save_btn.setEnabled(self.dirty() and not busy)       # setup may be writing the same config
-        self.save_btn.setToolTip("Saving waits until the download or update is done" if busy else "")
+        self.save_btn.setEnabled(self.dirty() and not model_busy)
+        self.save_btn.setToolTip("Saving waits until the download or update is done" if model_busy else "")
         self.show_restart()
         self.benchmarks.refresh()
 
@@ -2963,7 +2983,9 @@ class Manager(QWidget):
     def run(self, program, args, title, refresh=True, then=None):
         if self.proc:
             return
-        self.setup_log.setPlainText(f"$ {program} {' '.join(args)}\n")
+        if not self.strata_run.running():
+            self.setup_log.clear()
+        self.setup_log.appendPlainText(f"$ {program} {' '.join(args)}\n")
         self.log_toggle.setChecked(True)
         self.tabs.setCurrentWidget(self.setup_log)
         self.proc = QProcess(self)
@@ -2986,8 +3008,15 @@ class Manager(QWidget):
         self.update_buttons()
 
     def append_output(self):
+        output = bytes(self.proc.readAllStandardOutput()).decode(errors="replace").replace("\r", "\n")
+        if self.updating_poly:
+            # Other jobs can write to Activity between chunks from setup.
+            marker = "strata-poly was NOT updated"
+            tail = self.poly_tail + output
+            self.poly_retry |= marker in tail
+            self.poly_tail = tail[-len(marker):]
         self.setup_log.moveCursor(QTextCursor.MoveOperation.End)
-        self.setup_log.insertPlainText(bytes(self.proc.readAllStandardOutput()).decode(errors="replace").replace("\r", "\n"))
+        self.setup_log.insertPlainText(output)
         self.setup_log.moveCursor(QTextCursor.MoveOperation.End)
 
     def done(self, title, code, refresh, then=None):
@@ -3002,6 +3031,9 @@ class Manager(QWidget):
     def before_setup(self, question=None, after_download=False):
         """Asks (always when there's a question) and stops the running model: setup may replace its engine files.
         Other runtimes use separate files and can stay up."""
+        if self.updating_poly:
+            QMessageBox.information(self, "PolyStrata", "Wait for the PolyStrata update to finish.")
+            return False
         if self.benchmarks.active():
             QMessageBox.information(self, "Benchmarks", "Wait for the benchmark to finish or cancel it first.")
             return False
@@ -3043,6 +3075,7 @@ class Manager(QWidget):
 
     def runtime_page(self):
         self.runtime_checks = set()
+        self.updating_poly = False
         self.runtime_checked = None
         self.llama_retry_at = 0
         header = QHBoxLayout()
@@ -3050,6 +3083,9 @@ class Manager(QWidget):
         self.check_btn = QPushButton(icon("refresh"), " Check for updates")
         self.check_btn.clicked.connect(self.check_runtimes)
         header.addWidget(self.check_btn)
+        self.update_all_btn = QPushButton("Update all…", objectName="primary")
+        self.update_all_btn.clicked.connect(lambda: self.update_runtimes(self.pending_runtime_updates()))
+        header.addWidget(self.update_all_btn)
         page, layout = pane("center", header)
         layout.setContentsMargins(30, 26, 30, 26)
         self.runtime_note = QLabel(wordWrap=True, objectName="badge")
@@ -3075,7 +3111,7 @@ class Manager(QWidget):
         self.llama_target.currentIndexChanged.connect(self.show_llama_changes)
         self.llama_target.hide()
         self.llama_update = QPushButton(objectName="runtimeAction")
-        self.llama_update.clicked.connect(self.update_llama)
+        self.llama_update.clicked.connect(lambda: self.update_runtimes({"llama"}))
         self.llama_update.hide()
         self.llama_run = SetupRun(self.setup_log)
         self.llama_run.hide()
@@ -3151,6 +3187,16 @@ class Manager(QWidget):
         scroll.setWidget(page)
         return scroll
 
+    def pending_runtime_updates(self):
+        pending = set()
+        if self.checked_server and self.llama_target.count() and not self.llama_run.running():
+            pending.add("llama")
+        if self.poly_latest and not self.updating_poly and not self.poly_retry:
+            pending.add("poly")
+        if self.checked_strata and self.strata_report and not self.strata_update.isHidden() and not self.strata_run.running():
+            pending.add("strata")
+        return pending
+
     def group_runtimes(self):
         # Keep rows in place until the checks settle, regardless of response order.
         if self.runtime_checks:
@@ -3225,6 +3271,7 @@ class Manager(QWidget):
             self.strata_row.versions.setText(" · ".join(filter(None, (self.strata_cards, str(report)))))
             self.strata_update.setVisible(bool(version))
         elif not version:
+            self.strata_report = None
             self.strata_asset = report
             status = f"{report['size'] / 1e6:.0f} MB"
             self.strata_update.show()
@@ -3243,11 +3290,10 @@ class Manager(QWidget):
         self.update_buttons()
 
     def update_strata(self):
-        if self.busy() or self.downloading() or self.srv.get("source"):
+        if not self.strata_update.isEnabled() or self.srv.get("source"):
             return
         if self.checked_strata != strata.executable():
             return self.refresh_strata()
-        self.strata_update.hide()
         if self.strata_report:
             self.strata_row.status.setText("Updating…")
             self.strata_run.update_strata(self.checked_strata, self.strata_report)
@@ -3282,7 +3328,8 @@ class Manager(QWidget):
         if not run.stopping and (code or run.result):
             QMessageBox.warning(self, "Strata", (run.result or {}).get("message") or run.detail.text())
         self.refresh_strata()
-        self.refresh_models()
+        if not self.updating_poly:
+            self.refresh_models()
 
     def choose_strata(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose Strata Terminal", strata.executable() or str(Path.home()),
@@ -3514,24 +3561,54 @@ class Manager(QWidget):
         else:
             installed(None)
 
-    def update_llama(self):
-        build = self.llama_target.currentData()
+    def update_runtimes(self, targets):
+        # Confirm the entire batch before starting any worker.
+        summary = []
+        if "poly" in targets:
+            summary.append(self.poly_update_question())
+        if "strata" in targets:
+            summary.append("Update Strata Terminal and installed engines?")
+        if "llama" in targets:
+            build = self.llama_target.currentData()
+            exe = self.checked_server
+            asset = self.choose_llama_build(exe, build, summary)
+            if not asset:
+                return
+        elif QMessageBox.question(self, "Update all runtimes", "\n".join(summary)) != QMessageBox.StandardButton.Yes:
+            return
+        if self.srv.get("source") or self.maintenance_busy() or self.downloading():
+            return
+        if len(targets) > 1 and not targets <= self.pending_runtime_updates():
+            return
+        if "llama" in targets and exe != llamacpp.executable():
+            return self.check_llama()
+        if "strata" in targets and self.checked_strata != strata.executable():
+            return self.refresh_strata()
+        if "poly" in targets:
+            self.start_poly_update()
+        if "strata" in targets:
+            self.update_strata()
+        if "llama" in targets:
+            self.install_llama(exe, build, asset)
+
+    def choose_llama_build(self, exe, build, summary):
         choices = self.llama_choices[build]
-        exe = llamacpp.executable()
         labels = [f"{name}  ·  {(a['size'] + a.get('cudart', {}).get('size', 0)) / 1e6:.0f} MB"
                   for name, a in choices.items()]
         dialog = QInputDialog(self)
         dialog.finished.connect(dialog.deleteLater)
-        dialog.setWindowTitle("Update llama.cpp" if exe else "Install llama.cpp")
+        dialog.setWindowTitle("Update all runtimes" if summary else "Update llama.cpp" if exe else "Install llama.cpp")
         warning = "" if build == updates.TESTED_LLAMA else "This nightly hasn’t been tested with PolyStudio.\n"
-        dialog.setLabelText(f"{warning}Choose a llama.cpp b{build} build for your hardware.\n"
-                            "PolyStudio will keep the previous files and use the new server.")
+        prompt = (f"{warning}Choose a llama.cpp b{build} build for your hardware.\n"
+                  "PolyStudio will keep the previous files and use the new server.")
+        dialog.setLabelText("\n\n".join([*summary, prompt]))
         dialog.setComboBoxItems(labels)
         dialog.setTextValue(labels[updates.preferred_build(exe, choices)])
-        dialog.setOkButtonText("Download and use")
-        if not dialog.exec() or self.srv.get("source") or self.busy() or self.downloading():
-            return
-        asset = list(choices.values())[labels.index(dialog.textValue())]
+        dialog.setOkButtonText("Update all" if summary else "Download and use")
+        if dialog.exec():
+            return list(choices.values())[labels.index(dialog.textValue())]
+
+    def install_llama(self, exe, build, asset):
         folder = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)) / "polystudio"
 
         def finished(result):
@@ -3539,9 +3616,10 @@ class Manager(QWidget):
                 return
             if isinstance(result, Exception):
                 QMessageBox.warning(self, "llama.cpp", f"Couldn’t install b{build}. Your selection is unchanged.\n{result}")
-            elif not self.srv.get("source") and exe == llamacpp.executable():
+            elif (not self.srv.get("source") or not is_llama(self.srv)) and exe == llamacpp.executable():
                 llamacpp.set_executable(result)
-                self.refresh_models()
+                if not self.updating_poly:
+                    self.refresh_models()
                 self.check_llama()
             else:
                 QMessageBox.information(self, "llama.cpp", f"Server selection changed. The new build is at {result}.")
@@ -3672,27 +3750,35 @@ class Manager(QWidget):
         self.studio_btn.setIcon(icon("update", ACCENT) if self.has_studio_update else icon("right", GREY))
         self.update_buttons()
 
+    def poly_update_question(self):
+        warning = "" if self.poly_latest and self.poly_latest == updates.TESTED_POLY else (
+            "\nCompatibility with this PolyStrata update hasn’t been verified.")
+        return f"Update PolyStrata in {ROOT}?{warning}"
+
     def update_polystrata(self):
         running = self.srv.get("loaded") if runtime(self.srv) is polystrata else None
+        if self.before_setup(self.poly_update_question()):
+            self.start_poly_update(running)
 
+    def start_poly_update(self, running=None):
         def after(code):
-            kept_engine = "strata-poly was NOT updated" in self.setup_log.toPlainText()
-            self.poly_retry = bool(code or kept_engine)
+            self.updating_poly = False
+            self.poly_retry = bool(code or self.poly_retry)
             self.check_poly()
-            if not code and kept_engine:
+            if not code and self.poly_retry:
                 QMessageBox.information(self, "PolyStudio", "PolyStrata kept the previous engine. See Activity for details.")
-            if running and not code:
+            if running and not code and not self.srv.get("source") and not self.busy(polystrata):
                 self.refresh_models()
                 if running in self.cards:
                     self.choose_config(running)
                     if self.cur == running:
                         self.start()
 
-        warning = "" if self.poly_latest and self.poly_latest == updates.TESTED_POLY else (
-            "\nCompatibility with this PolyStrata update hasn’t been verified.")
-        if self.before_setup(f"Update PolyStrata in {ROOT}?{warning}"):
-            self.poly_row.status.setText("Updating…")
-            self.run("setup", ["--update"], "Update PolyStrata", then=after)
+        self.updating_poly = True
+        self.poly_retry = False
+        self.poly_tail = ""
+        self.poly_row.status.setText("Updating…")
+        self.run("setup", ["--update"], "Update PolyStrata", then=after)
 
     def download_studio(self, tag, asset):
         parent = STUDIO.parents[2] if sys.platform == "darwin" else STUDIO.parent if WINDOWS else STUDIO
