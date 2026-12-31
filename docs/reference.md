@@ -138,9 +138,10 @@ Choose a private background chat cache folder under **Reusing earlier prompts**,
 
 ## Local images
 
-Use **Images → Image setup…** with an existing ComfyUI installation. The image engine is separate from the chat runtimes. Studio can download model files but leaves Python and ComfyUI installation to you.
+Open **Images → Image setup…**. The image engine is separate from the chat runtimes.
 
-1. Select the ComfyUI folder containing `main.py` and the Python executable you use to run it. Pick the executable inside its virtual environment, even if it links to another Python.
+1. Choose **Find ComfyUI…** to search your home folder and common drive locations (local drives on Windows), or **Choose…** to browse to any folder containing ComfyUI’s `main.py`. Check the suggested Python executable. If the environment lives elsewhere, choose its Python manually, keeping the path inside the virtual environment even if it links to another Python.
+   - Without an installation, choose **Install ComfyUI…**. Studio checks the source archive against a pinned checksum and installs dependencies in a private environment under `PolyStudio/ComfyUI` in your user data directory. This needs several GB and either `uv` or Python with `venv` and `pip`. Model downloads are separate.
 2. Select the parent of `diffusion_models`, `text_encoders` and `vae`, or an empty folder. Save, then open **Browse & download…**. You can also get there from **Download models → Image models…**.
 3. Use a recent ComfyUI with the built-in nodes for your models. Studio starts a loopback-only process with `--offline` and a temporary working directory. Only Studio’s bundled ForceEdit module is allowed as a custom node. **Release memory** stops the process. Studio also stops it after three idle minutes, when you start a chat model or when Studio closes.
 
@@ -148,9 +149,11 @@ If another app already runs the same ComfyUI installation, you can opt into shar
 
 ### Models and comparisons
 
-The catalog lists the models Studio has workflows for. Browsing works offline. Select a model to see the exact files, their sizes and sources, and the remaining download. **Download** fetches only missing files from Hugging Face and creates the required subfolders. **Cancel download** keeps partial files for **Resume**. Studio checks each download against a pinned SHA-256 checksum. It recognizes existing files by name and size; if a size differs, move that file aside before downloading. Generation never triggers a download.
+Search **Browse & download…** by model, precision or publisher, for example `Qwen BF16`. The catalog works offline and lists releases Studio has workflows for. **Installed models** shows the expected precision and publisher of the main weights. Studio recognizes files by name and size. Choose **Verify files** to compare all components with the listed SHA-256 checksums. If a file differs, move it aside before downloading.
 
-The included settings use INT8 ConvRot for FLUX.3 Klein, Fibo 2.0 Dev, Fibo 2.0 Edit Turbo, Ming 0.2 Design and both Qwen Image 2.1 variants. FLUX and Fibo share a Qwen3-VL 4B encoder and FLUX.2 decoder. Ming uses the smaller Ling W4A8 encoder. The two Qwens use a Qwen3-VL 8B encoder. Fibo Edit Turbo requires an image. MiniMax H3 Image uses pruned W4A8 weights and requires a separate selection and licence confirmation. Check the [licence](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE) for the computer running inference.
+**Download** fetches only missing files from Hugging Face, checks each download and creates the required subfolders. **Cancel download** keeps partial files for **Resume**. Choose **Select model** to add the model to your current selection. Generation never triggers a download.
+
+FLUX.3 Klein and Ming 0.1 Design use INT8 ConvRot. Fibo 2.0 Dev, Fibo 2.0 Edit Turbo, Ming 0.2 Design and both Qwen Image 2.1 variants offer INT8 ConvRot and BF16. Select both to compare them with the same seed. BF16 uses larger weights and shares the encoder, decoder and LoRA folder with the corresponding INT8 version. FLUX and Fibo share a Qwen3-VL 4B encoder and FLUX.2 decoder. Each Ming version uses its own Ling W4A8 encoder. The two Qwens use a Qwen3-VL 8B encoder. Fibo Edit Turbo requires an image. MiniMax H3 Image uses pruned W4A8 weights and requires manual installation, separate selection and licence confirmation. Check the [licence](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE) for the computer running inference.
 
 **Canvas** sets output width and height in pixels for both new images and edits. **Auto** starts an edit near one megapixel. **Original** uses the source dimensions when they fit. Enter any size from 256 to 2048 per side, between 1:4 and 4:1. Larger canvases may exhaust GPU memory. If the aspect ratio changes, Studio previews a center crop and keeps the original file. The engine works in multiples of 32; Studio trims the extra edges to save the exact requested size. Comparison uses the same framing as the edit.
 
@@ -160,7 +163,7 @@ Click the **steps** count next to a model to tune it. Each step refines the imag
 
 The header tracks the current image and total count. With Qt WebSockets, Studio shows the current step, percentage and estimated time left in that stage. Decoding and saving follow. The times above results are individual measurements from submission to retrieval, including queueing and loading, excluding engine startup. Open a result to see its seed, steps and guidance.
 
-The system Pictures folder contains `PolyStudio/` with a directory per batch or saved setup. Each contains `run.json` (including your prompt and settings), `input.png` for edits and a PNG per completed image. Cancellation keeps finished images. To remove an entry, move its directory out of `PolyStudio/` and reopen **Images**. Treat generation files as private: shared engines may also embed prompts in PNG metadata.
+In the prompt, **Enter** generates and **Shift+Enter** adds a line. Each generation or saved setup gets a folder under `Pictures/PolyStudio/` with `run.json` (including the prompt and settings), `input.png` for edits and a PNG per completed image. Cancellation keeps finished images. Treat generation files as private: shared engines may also embed prompts in PNG metadata.
 
 ### Editing an image
 
@@ -179,9 +182,11 @@ Drop or choose multiple images for separate runs with the same prompt, canvas, m
 
 For **Compare settings…**, select one model and enter comma-separated values, for example `8, 12, 16` steps and `1, 2` guidance. With a LoRA selected you can also vary its strength. Studio renders 2–24 combinations with one seed, replacing the normal run count and paired baseline. Use **Edit grid** to change the values or **Clear grid** to return to regular runs. Changing model selection or tuning clears the grid. **Edit this image** keeps that result’s actual settings.
 
-**Presets…** offers Faithful remaster, Photorealistic remake and HD texture upgrade when an image is attached. Named setups also appear here: apply their prompt, models, canvas, framing, seed and tuning to the current input. Clear any painted mask before applying an **Extend edges** setup. To reopen a setup with its original input, mask and references, use **Saved & recent**.
+**Presets…** offers Faithful remaster, Photorealistic remake and HD texture upgrade when an image is attached. Named setups also appear here: apply their prompt, models, canvas, framing, seed and tuning to the current input. Clear any painted mask before applying an **Extend edges** setup. To reopen a setup with its original input, mask and references, use **Sessions → Saved setups**.
 
-Choose **Favorite** in the result viewer. **Favorites only** shows runs containing starred results. **Previous** returns to the parent result of an edit. **Branches…** shows a thumbnail tree of saved results; open one and use **Edit this image** to try another direction. Keep run folders together with their original names for these links to work.
+**Sessions** lists generations and saved setups, newest first. Right-click a session and choose **Move to group → New group…**. Use **All groups** to filter the list. New runs and setups inherit the selected group, or the starting session’s group when viewing all groups. **Rename…** changes the displayed name without moving the folder. **Delete from disk…** permanently removes that session’s generated images, upscales, saved input copies and settings after confirmation. Other sessions and original files outside the folder are kept.
+
+Choose **Favorite** in the result viewer. The **Favorites** filter shows runs containing starred results. **Previous** returns to the parent result of an edit. **Branches…** shows a thumbnail tree of saved results; open one and use **Edit this image** to try another direction. Keep run folders together with their original names for these links to work.
 
 ### Image adapters
 

@@ -29,9 +29,9 @@ Use **Stop** when you’re done. Closing the window can leave the model running.
 
 ## Create and edit images
 
-Open **Images → Browse & download…** to explore supported models, see what’s installed and download missing files. On a new machine, first use **Image setup…** to point Studio at [ComfyUI](https://github.com/Comfy-Org/ComfyUI), its Python executable and a models folder. Studio starts ComfyUI in the background. [Setup and supported models](docs/reference.md#local-images)
+Open **Images → Image setup…** to find [ComfyUI](https://github.com/Comfy-Org/ComfyUI), choose paths manually or install a separate copy. Studio starts it in the background when needed. Use **Browse & download…** to search supported models by name, precision or publisher, verify local files and download more versions. [Setup and supported models](docs/reference.md#local-images)
 
-Type a prompt and choose **Generate**. To edit, drop an image into the page or paste one into the prompt box, then describe what should change. Pick a **Canvas** preset or type the width and height in pixels. Check the crop in the preview.
+Type a prompt and press **Enter** to generate. **Shift+Enter** adds a new line. To edit, drop an image into the page or paste one into the prompt box, then describe what should change. Pick a **Canvas** preset or type the width and height in pixels. Check the crop in the preview.
 
 **Paint mask…** limits changes to a selection. **Extend edges** fills the extra space on a wider or taller canvas. **Edit strength** controls how far the model can move from the source. Try **Presets…** for remaster settings, or **Suggest prompt** for an editable suggestion from a local vision model. [Selection, ControlNet and references](docs/reference.md#editing-an-image)
 
@@ -47,7 +47,7 @@ For a series of edits with FLUX.3 Klein or Fibo Edit Turbo, select **ForceEdit**
 
 **Creative upscale…** prepares a larger, low-strength edit that can invent new details. Review the prompt and choose **Generate**. **Upscale 4×** uses Real-ESRGAN to save a separate PNG without running the prompt again. Use **View 4×** to open the larger copy.
 
-**Save setup…** keeps a named starting point in the sidebar. Runs are saved automatically in **Pictures/PolyStudio**. Choose **Open folder** to find the PNGs.
+**Sessions** lists automatically saved generations and named starting points from **Save setup…**. Filter by type, favorites or group. Right-click a session to rename it, move it to a group, open its folder or permanently delete it and its local images.
 
 ## Use a model in another app
 
