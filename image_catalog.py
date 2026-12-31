@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from image_engine import FILES, FLUX, MODELS
+from image_engine import EXTRAS, FILES, FLUX, MODELS, SLIM, UNION
 from installer import HF, Background, download
 
 NOTES = {
@@ -26,7 +26,11 @@ NOTES = {
     "turbo": "Create or edit on a fixed eight-step schedule. Shares two files with regular Qwen.",
     "qwen": "Create or edit with adjustable steps. Shares two files with Qwen Turbo.",
     "minimax": "Manual installation only. Check the licence for the location of this computer before use.",
+    "edges": "Guide Qwen Image 2.1 using outlines detected in the source. Requires regular Qwen Image 2.1 separately.",
+    "segment": "Select an object with a click in Paint mask. Runs locally on CPU using ComfyUI’s Python and Transformers.",
+    "assistant": "Suggest an editing prompt from an image. Reuses the Qwen3-VL 4B encoder from FLUX and Fibo.",
 }
+TITLES = {**{k: m.name for k, m in MODELS.items()}, **{k: v[0] for k, v in EXTRAS.items()}}
 
 
 def gb(size):
@@ -52,7 +56,7 @@ def fetch(folder, names, report, stopped):
             raise FileExistsError(f"Move {dest} aside before trying again.")
         source, size, sha = FILES[dest.stem]
         repo, revision = source
-        path = dest.name if source == FLUX else name
+        path = dest.name if source in (FLUX, SLIM, UNION) else name
         label = f"{index}/{len(names)}  ·  {dest.name}"
 
         def update(event, label=label, size=size):
@@ -105,28 +109,34 @@ class Catalog(QDialog):
         actions.addWidget(self.close_button)
         actions.addWidget(self.action)
         self.close_button.setDefault(True)
-        self.list.addItems([m.name for m in MODELS.values()])
+        self.list.addItems(list(TITLES.values()))
         self.list.currentRowChanged.connect(self.refresh)
-        self.list.setCurrentRow(list(MODELS).index(key))
+        self.list.setCurrentRow(list(TITLES).index(key))
 
     def refresh(self):
-        for i, (key, model) in enumerate(MODELS.items()):
+        for i, (key, title) in enumerate(TITLES.items()):
             missing = self.install.missing(key)
             state = "Installed" if not missing else "Manual" if key == "minimax" else gb(
                 sum(remaining(self.install.models, n) for n in missing)) + " to download"
-            self.list.item(i).setText(model.name + "\n" + state)
-        self.key = key = list(MODELS)[self.list.currentRow()]
-        model = MODELS[key]
-        self.title.setText(model.name)
-        self.note.setText(f"{NOTES[key]}\n\n{model.steps} steps  ·  Guidance {model.cfg}  ·  "
-                          + ("W4A8" if key == "minimax" else "INT8 ConvRot"))
+            self.list.item(i).setText(title + "\n" + state)
+        self.key = key = list(TITLES)[self.list.currentRow()]
+        self.title.setText(TITLES[key])
+        if key in EXTRAS:
+            names = EXTRAS[key][1]
+            roles = ("Settings", "Preprocessing", "Weights") if key == "segment" else ("Weights",)
+            self.note.setText(NOTES[key])
+        else:
+            model = MODELS[key]
+            names, roles = model.files(), ("Model", "Prompt encoder", "Decoder")
+            self.note.setText(f"{NOTES[key]}\n\n{model.steps} steps  ·  Guidance {model.cfg}  ·  "
+                              + ("W4A8" if key == "minimax" else "INT8 ConvRot"))
         self.url = ("https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE" if key == "minimax"
-                    else f"{HF}/{FILES[model.weights][0][0]}")
+                    else f"{HF}/{FILES[Path(names[0]).stem][0][0]}")
         self.missing = self.install.missing(key)
         lines = []
         total = needed = 0
         conflict = ""
-        for role, name in zip(("Model", "Prompt encoder", "Decoder"), model.files()):
+        for role, name in zip(roles, names):
             path = self.install.models / name
             state = "Installed" if name not in self.missing else "Missing"
             spec = FILES.get(path.stem)
@@ -159,7 +169,7 @@ class Catalog(QDialog):
                 self.status.setText(conflict)
             self.action.setEnabled(not conflict)
         else:
-            self.action.setText("Select model")
+            self.action.setText("Done" if key in EXTRAS else "Select model")
             self.action.setEnabled(key != "edit" or not self.page.source.isNull())
 
     def apply(self):

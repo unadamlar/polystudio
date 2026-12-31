@@ -46,6 +46,7 @@ app = QApplication.instance() or QApplication([])
 import connections as C  # noqa: E402
 import image_catalog
 import image_engine as images  # noqa: E402
+from image_tools import Canvas, blank, composite, extend
 import installer as I  # noqa: E402
 import llamacpp  # noqa: E402
 import manager as M  # noqa: E402
@@ -56,6 +57,42 @@ real_run = subprocess.run
 
 
 class ImageRecipes(unittest.TestCase):
+    def test_mask_paints_a_point_and_preserves_every_other_pixel(self):
+        image = QImage(64, 32, QImage.Format.Format_RGB32)
+        image.fill(Qt.GlobalColor.red)
+        result = blank(image.size())
+        c = Canvas(image, QImage())
+        c.diameter = 10
+        c.last = QPointF(20, 20)
+        c.stroke(c.last)
+        edited = composite(image, result, c.mask)
+        self.assertEqual(edited.pixel(20, 20), result.pixel(20, 20))
+        self.assertEqual(edited.pixel(32, 20), image.pixel(32, 20))
+        c.mode = "Erase"
+        c.stroke(c.last)
+        self.assertEqual(c.mask, result)
+        framed, mask = extend(image, 82, 32)
+        edited = composite(framed, blank(framed.size()), mask)
+        self.assertEqual(edited.copy(9, 0, 64, 32), image)
+        self.assertEqual(edited.pixel(8, 0), result.pixel(0, 0))
+
+    def test_edit_graph_conditions_on_extra_images_and_masks_source_latents(self):
+        for key in ("flux", "edit", "fibo", "qwen", "ming"):
+            graph = images.workflow(key, "Boat", 704, 640, 42, "input.png", references=["style.png"],
+                                    mask="mask.png", denoise=.4)
+            node, slot = ("condition", "images.image1") if key == "flux" else ("text", "images.image_2")
+            self.assertEqual(graph[node]["inputs"][slot], ["ref0", 0])
+            self.assertEqual(graph["sample"]["inputs"]["denoise"], .4)
+            self.assertEqual(graph["sample"]["inputs"]["latent_image"], ["masked", 0])
+            self.assertEqual(graph["masked"]["inputs"]["samples"], ["encode", 0])
+        graph = images.workflow("qwen", "Boat", 704, 640, 42, "in.png", control=.8)
+        self.assertEqual(graph["control"]["inputs"]["image"], ["edges", 0])
+        self.assertEqual(graph["sample"]["inputs"]["model"], ["control", 0])
+        with self.assertRaises(ValueError):
+            images.workflow("turbo", "Boat", 704, 640, 42, "in.png", denoise=.5)
+        with self.assertRaises(ValueError):
+            images.workflow("flux", "Boat", 704, 640, 42, "in.png", control=.8)
+
     def test_forceedit_blends_both_conditions_and_commits_the_decoded_image(self):
         for key, name in images.FORCEEDIT.items():
             args = (key, "Green doors", 640, 384, 42, "input.png")

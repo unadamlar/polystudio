@@ -9,7 +9,6 @@ from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtCore import (
-    QBuffer,
     QEvent,
     QIODevice,
     QPointF,
@@ -26,6 +25,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QColor,
     QDesktopServices,
+    QIcon,
     QImage,
     QImageReader,
     QIntValidator,
@@ -55,6 +55,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSpinBox,
     QSplitter,
     QVBoxLayout,
@@ -63,6 +64,7 @@ from PyQt6.QtWidgets import (
 
 from image_catalog import Catalog
 from image_engine import FORCEEDIT, MODELS, UPSCALER, Engine, Installation
+from image_tools import MaskDialog, blank, composite, extend, png
 from installer import Background
 from look import icon
 
@@ -140,6 +142,12 @@ def framed(source, width, height):
     painter.drawImage(rect, source)
     painter.end()
     return image
+
+
+def canvas_image(source, size, expand):
+    if expand:
+        return extend(source, *size)[0]
+    return trim(framed(source, *size), *size)
 
 
 def defaults():
@@ -318,6 +326,8 @@ class Images(QSplitter):
         self.active = False
         self.stream = None
         self.source = QImage()
+        self.mask = QImage()
+        self.references = []
         self.anchor = None
         self.current = None
         self.pictures = {}
@@ -367,6 +377,25 @@ class Images(QSplitter):
         self.preview = button("Preview crop", lambda: self.inspect(None, preview=True), "linkbtn")
         self.preview.hide()
         form.addLayout(row(self.thumb, self.add, self.hint, None, self.preview, self.remove))
+        self.edit_tools = QWidget()
+        tools_layout = QVBoxLayout(self.edit_tools)
+        tools_layout.setContentsMargins(0, 0, 0, 0)
+        self.paint = button("Paint mask…", self.paint_mask)
+        self.refs = button("References…", self.manage_references)
+        self.suggest = button("Suggest prompt", self.suggest_prompt, "linkbtn")
+        self.suggest.setToolTip("Use the local Qwen3-VL 4B model to suggest an edit based on this image and your prompt.")
+        tools_layout.addLayout(row(self.paint, self.refs, None, self.suggest))
+        self.expand = QCheckBox("Extend edges")
+        self.expand.setToolTip("Outpaint: fit the full picture and generate the extra space around it.")
+        self.expand.toggled.connect(self.custom_size)
+        self.amount = QSlider(Qt.Orientation.Horizontal, accessibleName="Edit strength")
+        self.amount.setRange(1, 100)
+        self.amount.setValue(100)
+        self.amount.setToolTip("Lower values start closer to the original. 100% uses the model’s normal editing process.")
+        self.amount.valueChanged.connect(self.update_action)
+        self.percent = QLabel("100%")
+        tools_layout.addLayout(row(QLabel("Edit strength", objectName="caption"), self.amount, self.percent, self.expand))
+        form.addWidget(self.edit_tools)
         self.shape = QComboBox(objectName="canvasPreset", accessibleName="Canvas preset")
         self.shape.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.shape.activated.connect(self.preset)
@@ -545,7 +574,7 @@ class Images(QSplitter):
             self.configure()
             return
         self.refresh_models()
-        if result and self.models[dialog.key].isEnabled():
+        if result and dialog.key in self.models and self.models[dialog.key].isEnabled():
             self.models[dialog.key].setChecked(True)
         if not self.pictures:
             self.display()
@@ -618,6 +647,15 @@ class Images(QSplitter):
         layout.addLayout(row(QLabel("Negative prompt", objectName="caption"), negative))
         guide = QLabel("Raise guidance above 1 to use a negative prompt.", objectName="muted")
         layout.addWidget(guide)
+        if key == "qwen":
+            control = QDoubleSpinBox(accessibleName="ControlNet strength", decimals=2, singleStep=.1)
+            control.setRange(0, 2)
+            control.setSpecialValueText("Off")
+            control.setValue(settings.get("control", 0))
+            layout.addLayout(row(QLabel("Keep edges · ControlNet"), control, None,
+                                 button("Browse…", lambda: self.catalog("edges"), "linkbtn")))
+            layout.addWidget(QLabel("Guide the edit with the original outlines. Try 0.8. Requires the Union patch.",
+                                    wordWrap=True, objectName="muted"))
         layout.addWidget(QFrame(objectName="rule"))
         folder = self.install.models / "loras" / key
         lora = QComboBox(accessibleName="LoRA")
@@ -692,6 +730,8 @@ class Images(QSplitter):
 
         def reset():
             steps.setValue(model.steps)
+            if key == "qwen":
+                control.setValue(0)
             cfg.setValue(model.cfg)
             negative.clear()
             lora.setCurrentIndex(0)
@@ -703,6 +743,8 @@ class Images(QSplitter):
         dialog.resize(495, 505)
         if dialog.exec():
             values = {"steps": steps.value(), "cfg": cfg.value()}
+            if key == "qwen" and control.value():
+                values["control"] = control.value()
             if negative.text().strip():
                 values["negative"] = negative.text().strip()
             if lora.currentData():
@@ -725,6 +767,12 @@ class Images(QSplitter):
     def update_action(self):
         if self.active:
             return
+        self.percent.setText(f"{self.amount.value()}%")
+        masked = not self.mask.isNull()
+        self.paint.setText("Edit mask…" if masked else "Paint mask…")
+        self.refs.setText(f"References ({len(self.references)})…" if self.references else "References…")
+        self.paint.setEnabled(not self.expand.isChecked())
+        self.expand.setEnabled(not masked)
         n = len(self.selected())
         count = sum(1 for _ in jobs(self.selected(), self.runs.value(), self.tuning))
         blocked = ""
@@ -735,6 +783,22 @@ class Images(QSplitter):
             elif name and not (self.install.models / "loras" / key / name).is_file():
                 blocked = f"Missing LoRA for {MODELS[key].name}. Choose another or turn it off."
         w, h = self.dimensions()
+        if masked and self.mask.size() != QSize(w, h):
+            blocked = "Size changed. Repaint the mask or return to its original size."
+        elif self.expand.isChecked() and (w, h) == proportional_size(self.source, w):
+            blocked = "Choose a wider or taller canvas to extend the edges."
+        elif self.amount.value() < 100 and self.models["turbo"].isChecked():
+            blocked = "Qwen Turbo needs 100% edit strength. Use regular Qwen for lower values."
+        elif self.models["qwen"].isChecked() and self.tuning["qwen"].get("control"):
+            if self.source.isNull():
+                blocked = "Add an image or turn off ControlNet."
+            elif self.install.missing("edges"):
+                blocked = "Open Browse & download and install ControlNet for Qwen, or turn it off."
+        if masked or self.expand.isChecked() or self.amount.value() < 100 or self.references:
+            if any(self.tuning[k].get("pab") for k in self.selected()):
+                blocked = "Turn off ForceEdit protection to use masks, extra references or reduced edit strength."
+            if self.models["minimax"].isChecked():
+                blocked = "MiniMax doesn’t support these edit tools."
         text = bool(self.prompt.toPlainText().strip())
         available = [box for key, box in self.models.items() if key != "minimax" and box.isEnabled()]
         self.all.setText("Clear" if available and all(box.isChecked() for box in available) else "Select all")
@@ -781,6 +845,92 @@ class Images(QSplitter):
         if path:
             self.attach(read_image(path))
 
+    def paint_mask(self):
+        size = self.dimensions()
+        image = canvas_image(self.source, size, False)
+        dialog = MaskDialog(self, image, self.mask if self.mask.size() == image.size() else QImage())
+        if dialog.exec():
+            mask = dialog.canvas.mask
+            self.mask = QImage() if mask == blank(mask.size()) else mask
+            self.update_action()
+        dialog.deleteLater()
+
+    def manage_references(self):
+        dialog = QDialog(self, windowTitle="Reference images")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Image 1 is your canvas. Add up to three more. For example:\n"
+                                "“Keep the layout of image 1 and use the painting style of image 2.”"))
+        images = self.references.copy()
+        strip = QHBoxLayout()
+        layout.addLayout(strip)
+
+        def refresh():
+            while strip.count():
+                strip.takeAt(0).widget().deleteLater()
+            for i, image in enumerate([self.source, *images]):
+                tile = QPushButton("Image 1" if not i else f"Remove {i + 1}")
+                tile.setIcon(QIcon(QPixmap.fromImage(image)))
+                tile.setIconSize(QSize(96, 80))
+                if i:
+                    tile.clicked.connect(lambda _, index=i - 1: remove(index))
+                strip.addWidget(tile)
+            add.setEnabled(len(images) < 3)
+
+        def remove(index):
+            images.pop(index)
+            refresh()
+
+        def choose():
+            paths, _ = QFileDialog.getOpenFileNames(dialog, "Add reference", "", "Images (*.jpg *.jpeg *.png *.webp)")
+            for path in paths[:3 - len(images)]:
+                image = read_image(path)
+                if image.isNull():
+                    QMessageBox.warning(dialog, "Reference", f"Couldn’t open {path}")
+                else:
+                    images.append(image)
+            refresh()
+
+        add = button("Add reference…", choose)
+        layout.addLayout(row(add, None, button("Cancel", dialog.reject), button("Apply", dialog.accept, "primary")))
+        refresh()
+        if dialog.exec():
+            self.references = images
+            self.update_action()
+        dialog.deleteLater()
+
+    def suggest_prompt(self):
+        if self.install.missing("assistant"):
+            self.catalog("assistant")
+            return
+        if not self.engine_available():
+            return
+        image = self.source.scaled(896, 896, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        goal = self.prompt.toPlainText()
+        self.state.setText("Qwen3-VL 4B · Reading image")
+
+        def done(result):
+            self.stop_engine_task(result if isinstance(result, Exception) else None)
+            if self.cancelled.is_set():
+                self.message.setText("Suggestion cancelled.")
+            elif isinstance(result, Exception):
+                self.message.setText(f"Suggestion failed: {result}")
+            else:
+                text, ok = QInputDialog.getMultiLineText(self, "Prompt suggestion", "Review before replacing your prompt", result)
+                if ok and text.strip():
+                    self.prompt.setPlainText(text.strip())
+                self.update_action()
+            self.message.setVisible(bool(self.message.text()))
+            self.finished.emit()
+
+        def ready(error):
+            if error or self.cancelled.is_set():
+                done(error)
+                return
+            self.stage = "Writing a prompt"
+            self.background.run(lambda: self.engine.suggest(png(image), goal, self.cancelled), done)
+
+        self.start_engine(ready)
+
     def dragEnterEvent(self, event):
         data = event.mimeData()
         if not self.active and (data.hasImage() or (data.hasUrls() and data.urls()[0].isLocalFile())):
@@ -812,7 +962,7 @@ class Images(QSplitter):
         w, h = size = self.dimensions()
         index = next((i for i in range(self.shape.count()) if self.shape.itemData(i) == size), self.shape.count() - 1)
         self.shape.setCurrentIndex(index)
-        crop = not self.source.isNull() and size != proportional_size(self.source, w)
+        crop = not self.source.isNull() and not self.expand.isChecked() and size != proportional_size(self.source, w)
         self.crop_note.setVisible(crop)
         self.match_ratio.setVisible(crop)
         if crop:
@@ -844,6 +994,11 @@ class Images(QSplitter):
         self.setup_name = ""
         self.preview.hide()
         self.pictures = {}
+        self.mask = QImage()
+        self.references = []
+        self.expand.setChecked(False)
+        self.amount.setValue(100)
+        self.edit_tools.setVisible(not clear)
         self.source = image
         self.anchor = None
         self.add.setText("Add image…" if clear else "Replace…")
@@ -907,11 +1062,23 @@ class Images(QSplitter):
             self.tuning = defaults()
             for key, values in info.get("tuning", {}).items():
                 if key in MODELS:
-                    self.tuning[key] = {k: values[k] for k in ("negative", "lora", "strength", "compare", "pab") if k in values}
+                    self.tuning[key] = {k: values[k] for k in
+                                        ("negative", "lora", "strength", "compare", "pab", "control") if k in values}
                     self.tuning[key].update(steps=int(values["steps"]), cfg=float(values["cfg"]))
                     if values.get("lora"):
                         self.tuning[key]["strength"] = float(values.get("strength", 1.))
             self.attach(source, clear=not info["edit"])
+            if info["edit"]:
+                self.amount.setValue(info.get("amount", 100))
+                self.expand.setChecked(info.get("expand", False))
+                if info.get("mask"):
+                    self.mask = read_image(path.parent / "mask.png")
+                    if self.mask.isNull():
+                        raise ValueError("The saved mask is missing. Restore mask.png before repeating this edit.")
+                self.references = [read_image(path.parent / f"reference-{i}.png")
+                                   for i in range(info.get("references", 0))]
+                if any(im.isNull() for im in self.references):
+                    raise ValueError("A saved reference image is missing.")
             if info.get("anchor") in FORCEEDIT:
                 self.anchor = (info["anchor"], path.parent / "input.safetensors")
             self.prompt.setPlainText(info["prompt"])
@@ -947,6 +1114,14 @@ class Images(QSplitter):
             folder.mkdir(parents=True)
             if info["edit"] and not self.source.save(str(folder / "input.png")):
                 raise OSError("Couldn’t save the reference image.")
+            if info["edit"]:
+                info.update(amount=self.amount.value(), expand=self.expand.isChecked(),
+                            mask=not self.mask.isNull(), references=len(self.references))
+                if info["mask"] and not self.mask.save(str(folder / "mask.png")):
+                    raise OSError("Couldn’t save the mask.")
+                for i, image in enumerate(self.references):
+                    if not image.save(str(folder / f"reference-{i}.png")):
+                        raise OSError("Couldn’t save an extra reference.")
             if (self.anchor and self.anchor[0] in info["models"] and self.tuning[self.anchor[0]].get("pab")
                     and self.source.size() == QSize(*info["size"])):
                 info["anchor"] = self.anchor[0]
@@ -982,6 +1157,12 @@ class Images(QSplitter):
             text += f"  ·  {adapter(settings['lora'])[0]} {settings['strength']:g}×"
             if settings["lora"] in FORCEEDIT.values():
                 text += " with protection" if settings.get("pab") else " (LoRA only)"
+        if settings.get("control"):
+            text += f"  ·  ControlNet {settings['control']:g}"
+        if self.info.get("amount", 100) < 100:
+            text += f"  ·  Edit {self.info['amount']}%"
+        if self.info.get("mask") or self.info.get("expand"):
+            text += "  ·  Outpaint" if self.info.get("expand") else "  ·  Masked"
         return text
 
     def add_result(self, name, result, image):
@@ -1051,7 +1232,7 @@ class Images(QSplitter):
             self.arrange(regroup=True)
         elif not self.source.isNull():
             w, h = self.dimensions()
-            pic = Picture(trim(framed(self.source, w, h), w, h))
+            pic = Picture(canvas_image(self.source, (w, h), self.expand.isChecked()))
             pic.setAccessibleName("View original")
             pic.clicked.connect(lambda: self.inspect(None))
             self.grid.addWidget(pic, 0, 0)
@@ -1084,16 +1265,17 @@ class Images(QSplitter):
         source = self.source
         if preview:
             size = self.dimensions()
-            source = trim(framed(source, *size), *size)
+            source = canvas_image(source, size, self.expand.isChecked())
         elif key and not source.isNull() and "size" in self.info:
             size = self.info["size"]
-            source = trim(framed(source, *size), *size)
+            source = canvas_image(source, size, self.info.get("expand", False))
         canvas = Comparison(source)
         title = QLabel(objectName="blanktitle")
         against = QComboBox(accessibleName="Compare against")
         pair = None
         if not source.isNull():
-            against.addItem("Original (cropped)" if key and "size" in self.info and
+            against.addItem("Original (extended)" if key and self.info.get("expand") else
+                            "Original (cropped)" if key and "size" in self.info and
                             tuple(self.info["size"]) != proportional_size(self.source, self.info["size"][0])
                             else "Original", None)
         if key:
@@ -1106,6 +1288,9 @@ class Images(QSplitter):
         mode.addItems(["Side by side", "Slider", "Result"])
         meta = QLabel(objectName="muted")
         upscale = button("Upscale 4×", lambda: dialog.done(3))
+        creative = button("Creative upscale…", lambda: dialog.done(4))
+        creative.setToolTip("Prepare a larger image and a low-strength detail pass. Review the prompt before generating.")
+        creative.setVisible(bool(key and not self.active))
         hint = QLabel(objectName="muted")
         layout.addLayout(row(against, None, hint, None, title, meta))
         layout.addWidget(canvas, 1)
@@ -1144,6 +1329,7 @@ class Images(QSplitter):
             meta.setText(f"{image.width()} × {image.height()}")
             if key:
                 details.setText(self.result_details(key))
+                creative.setEnabled(max(image.width(), image.height()) < 2048 and not key.startswith("minimax"))
                 upscale.setText("View 4×" if self.large_path(key).is_file() else "Upscale 4×")
                 upscale.setToolTip(f"Real-ESRGAN · {image.width() * 4} × {image.height() * 4} · Separate PNG in this run’s folder")
             if compare:
@@ -1181,13 +1367,16 @@ class Images(QSplitter):
                 QShortcut(label, dialog, activated=b.click)
                 b.setAccessibleName(label)
                 actions.addWidget(b)
-        actions.addWidget(button("Copy", lambda: QApplication.clipboard().setImage(canvas.image)))
+        layout.addLayout(actions)
+        actions = row(button("Copy", lambda: QApplication.clipboard().setImage(canvas.image)))
 
         def save_as():
             path, _ = QFileDialog.getSaveFileName(dialog, "Save image", f"{title.text()}.png", "PNG (*.png)")
             if path and not canvas.image.save(path, "PNG"):
                 QMessageBox.warning(dialog, "Save image", "Couldn’t write the image.")
         actions.addWidget(button("Save as…", save_as))
+        actions.addStretch()
+        actions.addWidget(creative)
         actions.addWidget(upscale)
         upscale.setVisible(bool(key and not self.active))
         if key and not self.active:
@@ -1201,10 +1390,14 @@ class Images(QSplitter):
         action = dialog.exec()
         if action == 3:
             self.upscale(key, canvas.image.size())
-        elif action == 2:
+        elif action in (2, 4):
             model = key.partition("-")[0]
             self.tuning = defaults()
             self.tuning[model] = result_settings(self.info, key)
+            if action == 4:
+                if model == "turbo":
+                    model = "qwen" if not self.install.missing("qwen") else "flux"
+                self.tuning[model].pop("pab", None)
             anchor = self.pictures[key].with_suffix(".safetensors")
             self.attach(canvas.image)
             if self.tuning[model].get("pab"):
@@ -1215,6 +1408,11 @@ class Images(QSplitter):
             for name, box in self.models.items():
                 box.setChecked(name == model and box.isEnabled() and name != "minimax")
             self.prompt.clear()
+            if action == 4:
+                self.set_size(*proportional_size(canvas.image, min(2048, canvas.image.width() * 2)))
+                self.amount.setValue(35)
+                self.prompt.setPlainText("Refine fine textures, material detail and clean edges at high resolution. "
+                                         "Preserve the composition, shapes, colors, lighting and original style.")
             self.prompt.setFocus()
         dialog.deleteLater()
 
@@ -1303,6 +1501,8 @@ class Images(QSplitter):
         self.queue = list(jobs(self.info["models"], self.info["runs"], self.info["tuning"]))
         self.total = len(self.queue)
         self.reference = None
+        self.inputs = {}
+        self.area = self.mask
         self.start_engine(self.next_model, clear=True)
 
     def start_engine(self, ready, *, clear=False):
@@ -1394,18 +1594,31 @@ class Images(QSplitter):
 
         def render():
             if self.info["edit"] and self.reference is None:
-                buffer = QBuffer()
-                buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-                scaled = framed(self.source, width, height)
-                if not scaled.save(buffer, "PNG"):
-                    raise OSError("Couldn’t prepare the input image.")
-                self.reference = self.engine.upload(bytes(buffer.data()))
+                source = self.source
+                if self.info.get("expand"):
+                    source, self.area = extend(source, width, height)
+                    size = self.source.size().scaled(width, height, Qt.AspectRatioMode.KeepAspectRatio)
+                    inside = self.source.scaled(*engine_size(size.width(), size.height()),
+                                                Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    self.inputs["interior"] = self.engine.upload(png(inside))
+                scaled = framed(source, width, height)
+                self.reference = self.engine.upload(png(scaled))
+                if not self.area.isNull():
+                    self.inputs["mask"] = self.engine.upload(png(framed(self.area, width, height)))
+                if self.info.get("amount", 100) < 100:
+                    self.inputs["denoise"] = self.info["amount"] / 100
+                if self.references:
+                    self.inputs["references"] = [self.engine.upload(png(framed(im, width, height))) for im in self.references]
             settings = result_settings(self.info, name)
+            settings.update(self.inputs)
             if settings.pop("pab", False):
                 settings["anchor_out"] = self.current / f"{name}.safetensors"
                 if self.info.get("anchor") == key:
                     settings["anchor_in"] = self.current / "input.safetensors"
-            return self.engine.render(key, self.info["prompt"], w, h, seed, self.reference, self.cancelled, **settings)
+            prompt = self.info["prompt"]
+            if self.info.get("expand"):
+                prompt = "Extend this picture seamlessly to fill the whole canvas. Preserve the center. " + prompt
+            return self.engine.render(key, prompt, w, h, seed, self.reference, self.cancelled, **settings)
 
         def done(result):
             if isinstance(result, RuntimeError) and (self.engine.shared or self.engine.process.poll() is None):
@@ -1423,8 +1636,11 @@ class Images(QSplitter):
                     if image.size() != QSize(w, h):
                         raise OSError(f"Expected {w} × {h}, received {image.width()} × {image.height()}.")
                     path = self.current / f"{name}.png"
-                    if (width, height) != (w, h):
+                    if (width, height) != (w, h) or not self.area.isNull():
                         image = trim(image, width, height)
+                        if not self.area.isNull():
+                            source = canvas_image(self.source, (width, height), self.info["expand"])
+                            image = composite(source, image, self.area)
                         if not image.save(str(path)):
                             raise OSError("Couldn’t save the cropped image.")
                     else:

@@ -49,7 +49,20 @@ QWEN_REPO = ("Comfy-Org/Qwen-Image-2.1", "aacf31a6d48e707f352ecba714cee0680da347
 FLUX = ("mosche-brain/FLUX.3-image-klein-int8-convrot", "345c34613290d655ec25961f00f9bf92857e614d")
 UPSCALER = "RealESRGAN_x4plus.safetensors"
 FORCEEDIT = {"flux": "ForceEdit-flux-3-image-klein.safetensors", "edit": "ForceEdit-Fibo-2.0-edit-turbo.safetensors"}
+CONTROL = "Qwen-Image-2.1-Fun-Controlnet-Union"
+UNION = ("alibaba-pai/" + CONTROL, "8a4702014d4dabb5f896fcba917e2ee0a961465f")
+SLIM = ("Zigeng/SlimSAM-uniform-77", "79c09c1ce6b4ae51f00634ed171d9b8e888f6911")
+EXTRAS = {
+    "segment": ("SlimSAM · select objects", ("slimsam/config.json", "slimsam/preprocessor_config.json",
+                                             "slimsam/model.safetensors")),
+    "edges": ("ControlNet · keep edges", (f"model_patches/{CONTROL}.safetensors",)),
+    "assistant": ("Qwen3-VL · prompt help", (MODELS["flux"].files()[1],)),
+}
 FILES = {
+    CONTROL: (UNION, 7550979904, "65d6b66d734da9e7ff5ef04e7db3a133553a52a3f29a7fcb3e9cce8fa21dcfcd"),
+    "model": (SLIM, 38931272, "b0ee221e3d33935807a820c157fec81a537b3b9979edc88b148a8dae8bbdd5d2"),
+    "config": (SLIM, 364, "75baa88a4780233d7a1d5525b702ab9552938d383f65f658d20e6c345d3f7eeb"),
+    "preprocessor_config": (SLIM, 466, "225545a743c654e3c495ec6f545a0eaba57c8ba3fbbd8483b3cb1c0fc58db517"),
     MODELS["flux"].weights: (FLUX, 5827874779, "847d8933548afd93df4af2cac2498e70891bf28d9dae06d695f536992e168fe2"),
     MODELS["fibo"].weights: (FIBO, 8408562474, "063dd397395809fd22234c6bd32932cfcb22619f4d2282bdbf1dc58c406fe325"),
     MODELS["edit"].weights: (FIBO, 8408562474, "1f6fa7c499191f405467123f655f11762661eaa5bd479d1da8f161398ef72c3b"),
@@ -66,7 +79,8 @@ FILES = {
 
 
 def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cfg=None,
-             lora="", strength=1., negative="", anchor_source="", anchor_target=""):
+             lora="", strength=1., negative="", anchor_source="", anchor_target="",
+             references=(), mask=None, interior=None, denoise=1., control=0.):
     model = MODELS[key]
     steps = model.steps if steps is None else steps
     cfg = model.cfg if cfg is None else cfg
@@ -78,9 +92,17 @@ def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cf
         raise ValueError("Add an image for Fibo Edit Turbo.")
     if negative and cfg <= 1:
         raise ValueError("Raise guidance above 1 to use a negative prompt.")
+    if (mask or references or denoise != 1 or control) and (not reference or key == "minimax"):
+        raise ValueError("These edit tools require an input image and a supported model.")
+    if anchor_target and (mask or references or denoise != 1):
+        raise ValueError("Turn off ForceEdit protection for masks, extra references or reduced edit strength.")
+    if not 0 < denoise <= 1 or (key == "turbo" and denoise != 1):
+        raise ValueError("Qwen Turbo requires 100% edit strength. Other models support 1–100%.")
+    if control and (key != "qwen" or not 0 < control <= 2):
+        raise ValueError("Use Qwen Image 2.1 with the matching ControlNet.")
     graph = {}
 
-    def node(name, kind, **inputs):
+    def node(name, kind, /, **inputs):
         graph[name] = {"class_type": kind, "inputs": inputs}
         return [name, 0]
 
@@ -93,9 +115,15 @@ def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cf
     vae = node("vae", "VAELoader", vae_name=model.decoder + ".safetensors")
     dims = {"width": width, "height": height}
     ref = node("source", "LoadImage", image=reference) if reference else None
+    if control:
+        edges = node("edges", "Canny", image=ref, low_threshold=.3, high_threshold=.7)
+        patch = node("patch", "ModelPatchLoader", name=CONTROL + ".safetensors")
+        net = node("control", "QwenImageDiffsynthControlnet", model=net, model_patch=patch, vae=vae,
+                   image=edges, strength=control)
     inputs = {"clip": clip, "prompt": prompt, "vae": vae}
-    if ref:
-        inputs["images.image_1"] = ref
+    primary = node("interior", "LoadImage", image=interior) if interior else ref
+    refs = [primary] + [node(f"ref{i}", "LoadImage", image=name) for i, name in enumerate(references)] if ref else []
+    inputs.update({f"images.image_{i}": value for i, value in enumerate(refs, 1)})
     if model.kind == "fibo2":
         pos = node("text", "TextEncodeFibo2", **inputs, negative_prompt=negative, batch_size=1, **dims)
         neg, latent = ["text", 1], ["text", 2]
@@ -118,9 +146,14 @@ def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cf
             pos = node("text", "CLIPTextEncode", clip=clip, text=prompt)
             if ref:
                 pos = node("condition", "ReferenceMultiLatent", positive=pos, negative=neg, vae=vae,
-                           resolution="keep resolution", **{"images.image0": ref})
+                           resolution="keep resolution", **{f"images.image{i}": value for i, value in enumerate(refs)})
                 neg = ["condition", 1]
             latent = node("latent", "EmptyFlux2LatentImage", **dims, batch_size=1)
+    if mask or denoise < 1:
+        latent = node("encode", "VAEEncode", pixels=ref, vae=vae)
+        if mask:
+            area = node("area", "LoadImageMask", image=mask, channel="red")
+            latent = node("masked", "SetLatentNoiseMask", samples=latent, mask=area)
     sample = {"model": net, "positive": pos, "negative": neg, "latent_image": latent, "cfg": cfg}
     if anchor_target:
         if not reference or lora != FORCEEDIT.get(key) or steps < 2:
@@ -137,7 +170,7 @@ def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cf
         result = node("sample", "SamplerCustom", **sample, add_noise=True, noise_seed=seed, sampler=method, sigmas=sigmas)
     else:
         result = node("sample", "KSampler", **sample, steps=steps, seed=seed, sampler_name="euler",
-                      scheduler="simple", denoise=1.)
+                      scheduler="simple", denoise=denoise)
     image = node("decode", "VAEDecode", samples=result, vae=vae)
     if anchor_target:
         image = node("commit", "StudioForceEditCommit", image=image, vae=vae, state=["anchor", 3], target=anchor_target)
@@ -162,7 +195,7 @@ class Installation:
 
     def missing(self, key):
         missing = []
-        for name in MODELS[key].files():
+        for name in EXTRAS[key][1] if key in EXTRAS else MODELS[key].files():
             path = self.models / name
             spec = FILES.get(path.stem)
             if not path.is_file() or (spec and path.stat().st_size != spec[1]):
@@ -240,7 +273,8 @@ class Engine:
         paths = self.root / "paths.yaml"
         paths.write_text(json.dumps({"studio": {"base_path": str(install.models), "is_default": True,
                                                    "diffusion_models": "diffusion_models", "text_encoders": "text_encoders",
-                                                    "vae": "vae", "loras": "loras", "upscale_models": "upscale_models"}}))
+                                                    "vae": "vae", "loras": "loras", "model_patches": "model_patches",
+                                                    "upscale_models": "upscale_models"}}))
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
@@ -305,7 +339,22 @@ class Engine:
         }
         return self.execute(graph, cancelled)
 
-    def execute(self, graph, cancelled):
+    def suggest(self, png, goal, cancelled):
+        instruction = ("Write one concise editing prompt for this picture in English. Name the visible subjects, "
+                       "describe exactly what should change and which details to keep. Return only the prompt. "
+                       "Goal: " + (goal or "Remaster the textures and lighting while preserving the original style."))
+        graph = {
+            "source": {"class_type": "LoadImage", "inputs": {"image": self.upload(png)}},
+            "clip": {"class_type": "CLIPLoader", "inputs": {
+                "clip_name": MODELS["flux"].encoder + ".safetensors", "type": "stable_diffusion"}},
+            "suggest": {"class_type": "TextGenerateV2", "inputs": {
+                "clip": ["clip", 0], "images.image1": ["source", 0], "prompt": instruction,
+                "max_length": 180, "sampling_mode": "off"}},
+            "save": {"class_type": "PreviewAny", "inputs": {"source": ["suggest", 0]}},
+        }
+        return self.execute(graph, cancelled, text=True)
+
+    def execute(self, graph, cancelled, *, text=False):
         start = time.monotonic()
         job = self.request("/prompt", {"prompt": graph, "client_id": self.client})["prompt_id"]
         while not cancelled.wait(.5):
@@ -313,6 +362,11 @@ class Engine:
             record = self.request("/api/jobs/" + job)
             if record["status"] in ("pending", "in_progress"):
                 continue
+            if text and record["status"] == "completed":
+                output = self.request("/history/" + job)[job]["outputs"]["save"]["text"][0].strip()
+                if not output:
+                    raise RuntimeError("The vision model returned an empty suggestion.")
+                return output
             if "save" not in record.get("outputs", {}):
                 details = record.get("execution_error") or {}
                 raise RuntimeError(details.get("exception_message", "ComfyUI stopped before saving the image.")[:450])
