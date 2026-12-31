@@ -59,6 +59,8 @@ from PyQt6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -71,6 +73,14 @@ from look import icon
 
 SIZES = {"Square": (1024, 1024), "Landscape": (1344, 768), "Portrait": (768, 1344),
          "Wide": (1280, 800), "Tall": (800, 1280)}
+PRESETS = {
+    "Faithful remaster": (45, ("Remaster this image at higher fidelity. Keep the original art direction, palette, "
+                               "character designs, camera and geometry. Refine edges, shadows and surface detail.")),
+    "Photorealistic remake": (90, ("Recreate the same scene as a photograph with realistic materials, reflections "
+                                   "and natural lighting. Keep every subject, pose and camera angle in place.")),
+    "HD texture upgrade": (35, ("Add fine material textures and crisp surface detail. Preserve the silhouettes, "
+                                "lighting, color palette and composition.")),
+}
 
 # Display name, instructions, recommended strength, requires a reference.
 ADAPTERS = {
@@ -354,6 +364,8 @@ class Images(QSplitter):
         self.batch = []
         self.filename = ""
         self.sweep = []
+        self.parent_edit = None
+        self.records = {}
         self.anchor = None
         self.current = None
         self.pictures = {}
@@ -383,6 +395,12 @@ class Images(QSplitter):
         side = QVBoxLayout(self.sidebar)
         side.setContentsMargins(0, 10, 0, 0)
         side.addLayout(row(QLabel("Saved & recent", objectName="caption"), None, self.new))
+        self.favorites = QCheckBox("Favorites only")
+        self.favorites.toggled.connect(self.load_history)
+        side.addWidget(self.favorites)
+        self.back = button("Previous", self.previous, "linkbtn")
+        self.back.setToolTip("Return to the result this edit started from.")
+        side.addLayout(row(self.back, None, button("Branches…", self.branches, "linkbtn")))
         side.addWidget(self.history)
 
         self.controls = QWidget()
@@ -391,7 +409,7 @@ class Images(QSplitter):
         form.setSpacing(7)
         self.title = QLabel("Create an image", objectName="modelTitle")
         self.save = button("Save setup…", self.save_setup, "linkbtn")
-        form.addLayout(row(self.title, None, self.save))
+        form.addLayout(row(self.title, None, button("Presets…", self.presets, "linkbtn"), self.save))
         self.prompt = Prompt(objectName="imagePrompt", accessibleName="Prompt", tabChangesFocus=True)
         self.prompt.setMinimumHeight(115)
         self.prompt.attached.connect(self.attach)
@@ -1105,6 +1123,8 @@ class Images(QSplitter):
         self.current = None
         self.setup_name = ""
         self.preview.hide()
+        self.parent_edit = None
+        self.back.setEnabled(False)
         self.batch = []
         self.filename = ""
         self.sweep = []
@@ -1153,14 +1173,20 @@ class Images(QSplitter):
 
     def load_history(self):
         self.history.clear()
+        self.records = {}
         saved = 0
         for path in sorted(self.store.glob("*/run.json"), reverse=True):
             try:
                 info = json.loads(path.read_text(encoding="utf-8"))
+                self.records[path.parent.name] = (path, info)
+                if self.favorites.isChecked() and not info.get("favorites"):
+                    continue
                 name = info.get("name") or info.get("setup") or " ".join(info["prompt"].split())
                 label = "Saved setup" if info.get("name") else info["date"]
                 if info.get("filename") and not info.get("name"):
                     name = info["filename"] + " · " + name
+                if info.get("favorites"):
+                    name = "★ " + name
                 if info.get("results"):
                     keys = list(info["results"])
                     label += "  ·  " + (f"{len(keys)} images" if len(keys) > 1 else MODELS[keys[0].partition("-")[0]].name)
@@ -1177,13 +1203,93 @@ class Images(QSplitter):
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 continue
 
-    def restore(self, item):
-        path = item.data(Qt.ItemDataRole.UserRole)
-        try:
-            info = json.loads(path.read_text(encoding="utf-8"))
-            source = read_image(path.parent / "input.png") if info["edit"] else QImage()
-            if info["edit"] and source.isNull():
-                raise ValueError("The original image is missing.")
+    def previous(self):
+        if self.parent_edit:
+            self.open_result(*self.parent_edit)
+
+    def open_result(self, folder, name):
+        if folder not in self.records:
+            QMessageBox.information(self, "Previous edit", "The earlier run folder is missing.")
+            return
+        path, _ = self.records[folder]
+        if self.restore(path) and name in self.pictures:
+            self.inspect(name)
+
+    def branches(self):
+        dialog = QDialog(self, windowTitle="Edit branches")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Open any result and choose “Edit this image” to start a new branch."))
+        tree = QTreeWidget(headerHidden=True, iconSize=QSize(80, 52))
+        layout.addWidget(tree)
+        nodes = {}
+        selected = None
+        for folder, (path, info) in sorted(self.records.items()):
+            parent = nodes.get(tuple(info.get("parent") or ()), tree)
+            for name in info.get("results", {}):
+                key, _, run = name.removesuffix("-base").partition("-")
+                if key not in MODELS or (run and not run.isdecimal()):
+                    continue
+                label = MODELS[key].name + (f" · {run}" if run else "")
+                if name.endswith("-base"):
+                    label += " · Base"
+                if name in info.get("favorites", []):
+                    label = "★ " + label
+                node = QTreeWidgetItem(parent, [f"{label} · {info['date']}\n{' '.join(info['prompt'].split())[:85]}"])
+                reader = QImageReader(str(path.parent / f"{name}.png"))
+                if reader.size().isValid():
+                    reader.setScaledSize(reader.size().scaled(tree.iconSize(), Qt.AspectRatioMode.KeepAspectRatio))
+                    node.setIcon(0, QIcon(QPixmap.fromImage(reader.read())))
+                node.setData(0, Qt.ItemDataRole.UserRole, (folder, name))
+                nodes[folder, name] = node
+                if path.parent == self.current or self.parent_edit == [folder, name]:
+                    selected = node
+        tree.expandAll()
+        tree.setCurrentItem(selected or next(reversed(nodes.values()), None))
+        tree.itemActivated.connect(dialog.accept)
+        layout.addLayout(row(None, button("Close", dialog.reject), button("Open result", dialog.accept, "primary")))
+        dialog.resize(780, 560)
+        if dialog.exec() and tree.currentItem():
+            self.open_result(*tree.currentItem().data(0, Qt.ItemDataRole.UserRole))
+        dialog.deleteLater()
+
+    def presets(self):
+        dialog = QDialog(self, windowTitle="Apply a preset")
+        layout = QVBoxLayout(dialog)
+        options = QListWidget()
+        layout.addWidget(options)
+        note = QLabel(wordWrap=True, objectName="muted", textFormat=Qt.TextFormat.PlainText)
+        layout.addWidget(note)
+        choices = []
+        for name, (amount, prompt) in PRESETS.items():
+            if not self.source.isNull():
+                options.addItem(name)
+                choices.append({"name": name, "prompt": prompt, "amount": amount})
+        for _, info in self.records.values():
+            if info.get("name"):
+                options.addItem("Saved · " + info["name"])
+                choices.append(info)
+        if not choices:
+            QMessageBox.information(self, "Presets", "Add an image for remaster presets, or save a setup first.")
+            dialog.deleteLater()
+            return
+
+        def explain(index):
+            item = choices[index]
+            summary = ("Apply prompt, models, canvas, seed and settings to your current input." if "models" in item else
+                       f"Apply prompt and {item['amount']}% edit strength to the selected models.")
+            note.setText(summary + "\n\n" + item["prompt"][:350])
+
+        options.currentRowChanged.connect(explain)
+        options.setCurrentRow(0)
+        options.itemActivated.connect(dialog.accept)
+        layout.addLayout(row(None, button("Cancel", dialog.reject), button("Apply", dialog.accept, "primary")))
+        dialog.resize(480, 420)
+        if dialog.exec():
+            self.apply_preset(choices[options.currentRow()])
+        dialog.deleteLater()
+
+    def apply_preset(self, info):
+        if "models" in info:
             self.tuning = defaults()
             for key, values in info.get("tuning", {}).items():
                 if key in MODELS:
@@ -1192,9 +1298,31 @@ class Images(QSplitter):
                     self.tuning[key].update(steps=int(values["steps"]), cfg=float(values["cfg"]))
                     if values.get("lora"):
                         self.tuning[key]["strength"] = float(values.get("strength", 1.))
+            self.refresh_models()
+            self.seed.setText(str(info["seed"]))
+            self.runs.setValue(1 if info.get("grid") else info.get("runs", 1))
+            if "size" in info:
+                self.set_size(*info["size"])
+            elif not info["edit"]:
+                self.preset(info.get("shape", 0))
+            for key, box in self.models.items():
+                box.setChecked(box.isEnabled() and key in info["models"] and key != "minimax")
+            self.sweep = info.get("grid", []) if len(self.selected()) == 1 else []
+        if not self.source.isNull():
+            self.amount.setValue(info.get("amount", 100))
+        self.prompt.setPlainText(info["prompt"])
+        self.setup_name = info.get("name") or info.get("setup", "")
+        self.update_action()
+
+    def restore(self, item):
+        path = item if isinstance(item, Path) else item.data(Qt.ItemDataRole.UserRole)
+        try:
+            info = json.loads(path.read_text(encoding="utf-8"))
+            source = read_image(path.parent / "input.png") if info["edit"] else QImage()
+            if info["edit"] and source.isNull():
+                raise ValueError("The original image is missing.")
             self.attach(source, clear=not info["edit"])
             if info["edit"]:
-                self.amount.setValue(info.get("amount", 100))
                 self.expand.setChecked(info.get("expand", False))
                 if info.get("mask"):
                     self.mask = read_image(path.parent / "mask.png")
@@ -1206,22 +1334,14 @@ class Images(QSplitter):
                     raise ValueError("A saved reference image is missing.")
             if info.get("anchor") in FORCEEDIT:
                 self.anchor = (info["anchor"], path.parent / "input.safetensors")
-            self.prompt.setPlainText(info["prompt"])
-            self.seed.setText(str(info["seed"]))
-            self.runs.setValue(info.get("runs", 1))
-            if "size" in info:
-                self.set_size(*info["size"])
-            elif not info["edit"]:
-                self.preset(info.get("shape", 0))
-            for key, box in self.models.items():
-                box.setChecked(box.isEnabled() and key in info["models"] and key != "minimax")
+            self.parent_edit = info.get("parent")
+            self.back.setEnabled(bool(self.parent_edit))
             self.filename = info.get("filename", "")
-            self.sweep = info.get("grid", []) if len(self.selected()) == 1 else []
-            self.update_action()
+            self.apply_preset(info)
             self.current = path.parent
             self.info = info
-            self.setup_name = info.get("name") or info.get("setup", "")
             self.display(info.get("results", {}))
+            return True
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             QMessageBox.warning(self, "Reopen images", str(error))
 
@@ -1242,6 +1362,8 @@ class Images(QSplitter):
             info.update(grid=self.sweep, runs=len(self.sweep))
         if self.filename:
             info["filename"] = self.filename
+        if self.parent_edit:
+            info["parent"] = self.parent_edit
         try:
             folder.mkdir(parents=True)
             if info["edit"] and not self.source.save(str(folder / "input.png")):
@@ -1268,6 +1390,8 @@ class Images(QSplitter):
     def result_title(self, name):
         key, _, run = name.removesuffix("-base").partition("-")
         title = MODELS[key].name
+        if name in self.info.get("favorites", []):
+            title = "★ " + title
         if self.info.get("grid"):
             settings = result_settings(self.info, name)
             title += f"  ·  {settings['steps']} steps · Guidance {settings['cfg']:g}"
@@ -1283,6 +1407,25 @@ class Images(QSplitter):
         elif self.info.get("tuning", {}).get(key, {}).get("lora"):
             title += "  ·  LoRA"
         return title
+
+    def save_results(self):
+        tmp = self.current / "run.tmp"
+        tmp.write_text(json.dumps(self.info, indent=2), encoding="utf-8")
+        tmp.replace(self.current / "run.json")
+
+    def toggle_favorite(self, name):
+        favorites = set(self.info.get("favorites", []))
+        favorites.symmetric_difference_update([name])
+        previous = self.info.get("favorites", [])
+        self.info["favorites"] = sorted(favorites)
+        try:
+            self.save_results()
+        except OSError as error:
+            self.info["favorites"] = previous
+            QMessageBox.warning(self, "Favorite", str(error))
+            return
+        self.load_history()
+        self.display(self.info["results"])
 
     def result_seed(self, name):
         result = self.info["results"][name]
@@ -1429,6 +1572,8 @@ class Images(QSplitter):
         creative = button("Creative upscale…", lambda: dialog.done(4))
         creative.setToolTip("Prepare a larger image and a low-strength detail pass. Review the prompt before generating.")
         creative.setVisible(bool(key and not self.active))
+        favorite = button("Favorite", lambda: star())
+        favorite.setVisible(bool(key and not self.active))
         hint = QLabel(objectName="muted")
         layout.addLayout(row(against, None, hint, None, title, meta))
         layout.addWidget(canvas, 1)
@@ -1452,6 +1597,11 @@ class Images(QSplitter):
             canvas.mode = value
             canvas.update()
 
+        def star():
+            self.toggle_favorite(key)
+            title.setText(self.result_title(key))
+            favorite.setText("Unfavorite" if key in self.info["favorites"] else "Favorite")
+
         def show(index):
             nonlocal key
             previous = key
@@ -1466,6 +1616,7 @@ class Images(QSplitter):
             canvas.update()
             meta.setText(f"{image.width()} × {image.height()}")
             if key:
+                favorite.setText("Unfavorite" if key in self.info.get("favorites", []) else "Favorite")
                 details.setText(self.result_details(key))
                 creative.setEnabled(max(image.width(), image.height()) < 2048 and not key.startswith("minimax"))
                 upscale.setText("View 4×" if self.large_path(key).is_file() else "Upscale 4×")
@@ -1513,6 +1664,7 @@ class Images(QSplitter):
             if path and not canvas.image.save(path, "PNG"):
                 QMessageBox.warning(dialog, "Save image", "Couldn’t write the image.")
         actions.addWidget(button("Save as…", save_as))
+        actions.addWidget(favorite)
         actions.addStretch()
         actions.addWidget(creative)
         actions.addWidget(upscale)
@@ -1538,6 +1690,8 @@ class Images(QSplitter):
                 self.tuning[model].pop("pab", None)
             anchor = self.pictures[key].with_suffix(".safetensors")
             self.attach(canvas.image)
+            self.parent_edit = [anchor.parent.name, key]
+            self.back.setEnabled(True)
             if self.tuning[model].get("pab"):
                 self.anchor = (model, anchor)
             self.set_size(canvas.image.width(), canvas.image.height())
@@ -1819,9 +1973,7 @@ class Images(QSplitter):
                         path.write_bytes(png)
                     record = {"seconds": seconds, "seed": seed}
                     self.info["results"][name] = record
-                    tmp = self.current / "run.tmp"
-                    tmp.write_text(json.dumps(self.info, indent=2), encoding="utf-8")
-                    tmp.replace(self.current / "run.json")
+                    self.save_results()
                 except OSError as save_error:
                     self.finish(save_error)
                     return

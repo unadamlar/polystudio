@@ -648,6 +648,42 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(p.sweep)
         self.assertFalse(p.batch)
 
+    def test_favorite_and_branch_survive_reopen_and_preset_keeps_the_new_source(self):
+        p = self.image_page()
+        p.prompt.setPlainText("Boat")
+        p.set_size(512, 320)
+        p.stream = mock.Mock()
+        p.engine = mock.Mock(process=None, shared=False)
+        p.engine.start.return_value = None
+        image = p.store / "output.png"
+        QImage(512, 320, QImage.Format.Format_RGB32).save(str(image))
+        p.engine.render.return_value = image.read_bytes(), 1.
+        p.background.run = lambda fn, done: done(fn())
+        p.go.click()
+        origin = p.current
+        p.toggle_favorite("flux")
+        with mock.patch.object(QDialog, "exec", return_value=4):
+            p.inspect("flux")
+        self.assertEqual(p.dimensions(), (1024, 640))
+        self.assertEqual(p.amount.value(), 35)
+        child, _ = p.snapshot("Detail")
+        p.reset()
+        p.restore(child / "run.json")
+        self.assertEqual(p.parent_edit, [origin.name, "flux"])
+        p.favorites.click()
+        self.assertEqual(p.history.count(), 1)
+        with mock.patch.object(p, "inspect") as inspect:
+            p.previous()
+            inspect.assert_called_once_with("flux")
+        self.assertEqual(p.current, origin)
+        self.assertIn("flux", p.info["favorites"])
+        source = QImage(333, 321, QImage.Format.Format_RGB32)
+        p.attach(source)
+        p.apply_preset(p.records[child.name][1])
+        self.assertEqual(p.source, source)
+        self.assertIsNone(p.parent_edit)
+        self.assertEqual(p.dimensions(), (1024, 640))
+
     def test_upscale_saves_a_separate_copy_and_keeps_the_batch(self):
         p = self.image_page()
         p.prompt.setPlainText("Boat")
