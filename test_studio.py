@@ -444,6 +444,10 @@ class StudioTest(unittest.TestCase):
             image = QImage(str(path))
             self.assertEqual((image.width(), image.height()), p.dimensions())
         self.assertIn("Seed 0", p.result_details("flux-2"))
+        self.assertEqual(p.ordered(p.pictures), ["flux", "edit", "flux-2", "edit-2"])
+        self.assertFalse(p.match_ratio.isHidden())
+        p.match_ratio.click()
+        self.assertEqual(p.dimensions(), (513, 385))
         p.set_size(640, 480)
         self.assertEqual(p.info["size"], [513, 373])
 

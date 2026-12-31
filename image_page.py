@@ -72,8 +72,14 @@ def image_size(image):
     ratio = image.width() / image.height()
     if not .25 <= ratio <= 4:
         raise ValueError("Choose an image between 1:4 and 4:1.")
-    scale = math.sqrt(ratio)
-    return round(32 * scale) * 32, round(32 / scale) * 32
+    width = round(32 * math.sqrt(ratio)) * 32
+    return proportional_size(image, width)
+
+
+def proportional_size(image, width):
+    ratio = image.width() / image.height()
+    width = max(math.ceil(256 * ratio), min(width, math.floor(2048 * ratio)))
+    return width, round(width / ratio)
 
 
 def engine_size(width, height):
@@ -336,6 +342,10 @@ class Images(QSplitter):
         sizes.setSpacing(4)
         sizes.setStretch(1, 1)
         form.addLayout(sizes)
+        self.crop_note = QLabel(objectName="muted")
+        self.match_ratio = button("Fit full image", lambda: self.set_size(*proportional_size(self.source, self.wide.value())),
+                                  "linkbtn")
+        form.addLayout(row(self.crop_note, None, self.match_ratio))
         self.runs = spin("Runs per model", 1, 12)
         self.runs.setFixedWidth(self.runs.fontMetrics().horizontalAdvance("00") + 43)
         self.runs.setToolTip("Make this many variations with each model. Each run adds one to the seed.")
@@ -390,6 +400,7 @@ class Images(QSplitter):
         panel.setMinimumWidth(376)
         self.addWidget(panel)
         self.gallery = QWidget()
+        self.columns = 1
         self.grid = QGridLayout(self.gallery)
         self.grid.setContentsMargins(16, 16, 16, 16)
         self.grid.setSpacing(12)
@@ -406,7 +417,7 @@ class Images(QSplitter):
         self.addWidget(output)
         self.setStretchFactor(1, 1)
         self.setSizes([380, 780])
-        self.splitterMoved.connect(self.arrange)
+        self.splitterMoved.connect(lambda: self.arrange())
         self.setAcceptDrops(True)
         for keys in ("Ctrl+Return", "Ctrl+Enter"):
             QShortcut(keys, self, context=Qt.ShortcutContext.WidgetWithChildrenShortcut, activated=self.go.click)
@@ -654,9 +665,19 @@ class Images(QSplitter):
         self.custom_size()
 
     def custom_size(self):
-        size = self.dimensions()
+        w, h = size = self.dimensions()
         index = next((i for i in range(self.shape.count()) if self.shape.itemData(i) == size), self.shape.count() - 1)
         self.shape.setCurrentIndex(index)
+        crop = not self.source.isNull() and size != proportional_size(self.source, w)
+        self.crop_note.setVisible(crop)
+        self.match_ratio.setVisible(crop)
+        if crop:
+            ratio = w * self.source.height() / (h * self.source.width())
+            loss = 1 - min(ratio, 1 / ratio)
+            self.crop_note.setText(f"Crops {loss:.0%} of {'width' if ratio < 1 else 'height'}" if loss >= .01
+                                   else "Slight center crop")
+            fit_w, fit_h = proportional_size(self.source, w)
+            self.match_ratio.setText(f"Fit full image · {fit_w} × {fit_h}")
         self.update_action()
         if not self.source.isNull() and not self.pictures:
             self.display()
@@ -790,12 +811,14 @@ class Images(QSplitter):
             title += f"  ·  Run {run or 1}"
         return title
 
+    def result_seed(self, name):
+        result = self.info["results"][name]
+        return result["seed"] if isinstance(result, dict) else self.info["seed"]
+
     def result_details(self, name):
         key = name.partition("-")[0]
-        result = self.info["results"][name]
-        seed = result["seed"] if isinstance(result, dict) else self.info["seed"]
         settings = self.info.get("tuning", {}).get(key, defaults()[key])
-        return f"Seed {seed}  ·  {settings['steps']} steps  ·  Guidance {settings['cfg']:g}"
+        return f"Seed {self.result_seed(name)}  ·  {settings['steps']} steps  ·  Guidance {settings['cfg']:g}"
 
     def add_result(self, name, result, image):
         view = QWidget()
@@ -804,7 +827,14 @@ class Images(QSplitter):
         seconds = result["seconds"] if isinstance(result, dict) else result
         title = self.result_title(name)
         view.setToolTip(self.result_details(name))
-        col.addLayout(row(QLabel(title, objectName="runtimeHeading"), None, QLabel(f"{seconds:.1f} s", objectName="muted")))
+        heading = QLabel(title, objectName="runtimeHeading")
+        timing = QLabel(f"{seconds:.1f} s", objectName="muted")
+        if self.info.get("runs", 1) > 1:
+            col.setSpacing(2)
+            col.addWidget(heading)
+            col.addLayout(row(QLabel(f"Seed {self.result_seed(name)}", objectName="muted"), None, timing))
+        else:
+            col.addLayout(row(heading, None, timing))
         if image.isNull():
             col.addWidget(QLabel("Image missing", objectName="muted"))
         else:
@@ -816,7 +846,7 @@ class Images(QSplitter):
             pic.setAccessibleName("View " + title)
             pic.clicked.connect(lambda: self.inspect(name))
             col.addWidget(pic, 1)
-        self.tiles.append(view)
+        self.tiles[name] = view
         self.preview.setVisible(not self.source.isNull())
         self.grid.addWidget(view, (len(self.tiles) - 1) // self.columns, (len(self.tiles) - 1) % self.columns)
         self.guide.setText("Click a result to compare, copy or edit it.")
@@ -827,32 +857,38 @@ class Images(QSplitter):
         if getattr(self, "tiles", None):
             self.arrange()
 
-    def arrange(self):
-        columns = 2 if self.results.width() >= 610 else 1
-        if columns != self.columns:
+    def arrange(self, *, regroup=False):
+        columns = 2 if self.results.width() >= 535 else 1
+        if columns != self.columns or regroup:
             self.columns = columns
-            for i, tile in enumerate(self.tiles):
-                self.grid.addWidget(tile, i // columns, i % columns)
+            names = list(self.tiles) if self.active else self.ordered(self.tiles)
+            for i, name in enumerate(names):
+                self.grid.addWidget(self.tiles[name], i // columns, i % columns)
+
+    @staticmethod
+    def ordered(names):
+        return sorted(names, key=lambda name: int(name.partition("-")[2] or 1))
 
     def display(self, results=None):
         while self.grid.count():
             self.grid.takeAt(0).widget().deleteLater()
         self.pictures = {}
-        self.tiles = []
-        self.columns = 2 if self.results.width() >= 610 else 1
+        self.tiles = {}
+        self.arrange()
         self.guide.setVisible(bool(results))
         if results:
             for name, result in results.items():
                 key, _, run = name.partition("-")
                 if key in MODELS and (not run or run.isdecimal()):
                     self.add_result(name, result, read_image(self.current / f"{name}.png"))
+            self.arrange(regroup=True)
         elif not self.source.isNull():
             w, h = self.dimensions()
             pic = Picture(trim(framed(self.source, w, h), w, h))
             pic.setAccessibleName("View original")
             pic.clicked.connect(lambda: self.inspect(None))
             self.grid.addWidget(pic, 0, 0)
-            cropped = self.source.width() * h != self.source.height() * w
+            cropped = not self.crop_note.isHidden()
             self.guide.setText(f"{'Center crop' if cropped else 'Preview'}  ·  {w} × {h}  ·  Click for original")
             self.guide.show()
         else:
@@ -877,7 +913,7 @@ class Images(QSplitter):
     def inspect(self, key, preview=False):
         dialog = QDialog(self, windowTitle="View image")
         layout = QVBoxLayout(dialog)
-        keys = list(self.pictures) if key else [None]
+        keys = self.ordered(self.pictures) if key else [None]
         source = self.source
         if preview:
             size = self.dimensions()
@@ -887,25 +923,43 @@ class Images(QSplitter):
             source = trim(framed(source, *size), *size)
         canvas = Comparison(source)
         title = QLabel(objectName="blanktitle")
-        original_title = QLabel("Original", objectName="blanktitle")
-        meta = QLabel(objectName="muted")
-        hint = QLabel("Hold Space for original", objectName="muted")
-        layout.addLayout(row(original_title, None, hint, None, title, meta))
-        layout.addWidget(canvas, 1)
-        compare = bool(key and not self.source.isNull())
-        hint.setVisible(compare)
-        original_title.setVisible(compare)
-        mode = QComboBox(accessibleName="Compare with original")
+        against = QComboBox(accessibleName="Compare against")
+        if not source.isNull():
+            against.addItem("Original (cropped)" if key and "size" in self.info and
+                            tuple(self.info["size"]) != proportional_size(self.source, self.info["size"][0])
+                            else "Original", None)
+        if key:
+            for name in keys:
+                against.addItem(self.result_title(name), name)
+        mode = QComboBox(accessibleName="Comparison mode")
         mode.addItems(["Side by side", "Slider", "Result"])
+        meta = QLabel(objectName="muted")
+        hint = QLabel(objectName="muted")
+        layout.addLayout(row(against, None, hint, None, title, meta))
+        layout.addWidget(canvas, 1)
+        compare = bool(key and against.count() > 1)
+        hint.setVisible(compare)
+        against.setVisible(compare)
         mode.setVisible(compare)
+
+        def change_reference():
+            ref = against.currentData()
+            image = read_image(self.pictures[ref]) if ref else source
+            if image.isNull():
+                QMessageBox.warning(dialog, "View image", "The comparison image is missing or unreadable.")
+                return
+            canvas.source = image
+            hint.setText("Hold Space for comparison" if ref else "Hold Space for original")
+            against.setToolTip(self.result_details(ref) if ref else "Reference used for this edit")
+            canvas.update()
 
         def change_mode(value):
             canvas.mode = value
-            original_title.setVisible(value != "Result")
             canvas.update()
 
         def show(index):
             nonlocal key
+            previous = key
             key = keys[index % len(keys)]
             title.setText(self.result_title(key) if key else "Canvas preview" if preview else "Original")
             image = read_image(self.pictures[key]) if key else source
@@ -918,6 +972,11 @@ class Images(QSplitter):
             meta.setText(f"{image.width()} × {image.height()}")
             if key:
                 details.setText(self.result_details(key))
+            if compare:
+                against.model().item(against.findData(previous)).setEnabled(True)
+                if against.currentData() == key:
+                    against.setCurrentIndex(against.findData(previous) if previous != key else 1)
+                against.model().item(against.findData(key)).setEnabled(False)
             return True
 
         details = QLabel(objectName="muted", alignment=Qt.AlignmentFlag.AlignCenter)
@@ -925,10 +984,20 @@ class Images(QSplitter):
         layout.addWidget(details)
         if compare:
             mode.currentTextChanged.connect(change_mode)
+            if source.isNull():
+                mode.setCurrentText("Result")
             change_mode(mode.currentText())
+            against.currentIndexChanged.connect(change_reference)
+            def reveal_reference():
+                if mode.currentText() == "Result":
+                    mode.setCurrentText("Side by side")
+
+            against.activated.connect(reveal_reference)
         if not show(keys.index(key)):
             dialog.deleteLater()
             return
+        if compare and canvas.source.isNull():
+            change_reference()
         actions = row(mode, button("−", lambda: canvas.magnify(.8)), button("Fit", lambda: canvas.magnify(0)),
                       button("+", lambda: canvas.magnify(1.25)), None)
         if len(keys) > 1:
@@ -954,7 +1023,15 @@ class Images(QSplitter):
                 widget.installEventFilter(canvas)
         dialog.resize(self.window().size() - QSize(60, 80))
         if dialog.exec() == 2:
+            model = key.partition("-")[0]
+            self.tuning = defaults()
+            self.tuning.update(self.info.get("tuning", {}))
             self.attach(canvas.image)
+            self.set_size(canvas.image.width(), canvas.image.height())
+            self.seed.setText(str(self.result_seed(key)))
+            self.runs.setValue(1)
+            for name, box in self.models.items():
+                box.setChecked(name == model and box.isEnabled() and name != "minimax")
             self.prompt.clear()
             self.prompt.setFocus()
         dialog.deleteLater()
@@ -1125,6 +1202,7 @@ class Images(QSplitter):
             self.idle.start()
             self.state.setText("Local  ·  Ready")
         self.set_active(False)
+        self.arrange(regroup=True)
         if not self.info["results"]:
             self.display()
         self.update_action()

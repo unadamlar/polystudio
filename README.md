@@ -35,7 +35,7 @@ Type a prompt and choose **Generate**. To edit, drop an image into the page or p
 
 Select several models to compare them. **Runs per model** makes variations using the same sequence of seeds across models. Two models and three runs produce six images. **Select all** skips MiniMax. Click a model’s **steps** count to change how many times it refines the image, adjust prompt guidance or reset its defaults.
 
-Click a result to see it beside the original. Hold **Space** to see the original in place, or choose **Slider** to drag a divider across the two images. Scroll to zoom, drag to pan and use the arrow keys to switch models. **Edit this image** starts a new edit.
+If the canvas would crop your reference, **Fit full image** adjusts the dimensions to keep the whole scene. Click a result to compare it with the original or choose another result at the top left. Hold **Space** for the comparison image, or choose **Slider** to drag a divider. Scroll to zoom, drag to pan and use the arrow keys to switch results. **Edit this image** starts one edit with that result’s size, model, tuning and seed.
 
 **Save setup…** keeps a named starting point in the sidebar. Runs are saved automatically in **Pictures/PolyStudio**. Choose **Open folder** to find the PNGs.
 
