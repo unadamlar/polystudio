@@ -331,6 +331,15 @@ class Comparison(QWidget):
 class Prompt(QPlainTextEdit):
     attached = pyqtSignal(QImage)
     files = pyqtSignal(list)
+    submitted = pyqtSignal()
+
+    def keyPressEvent(self, event):
+        if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)):
+            if not event.isAutoRepeat():
+                self.submitted.emit()
+            return
+        super().keyPressEvent(event)
 
     def insertFromMimeData(self, data):
         if data.hasUrls() and data.urls()[0].isLocalFile():
@@ -516,7 +525,9 @@ class Images(QSplitter):
         form_box.addWidget(self.progress_bar)
         self.go = button("Generate", self.generate, "primary")
         self.go.setMinimumHeight(40)
-        self.go.setToolTip("Ctrl+Enter")
+        self.prompt.submitted.connect(self.go.click)
+        self.prompt.setToolTip("Enter to generate · Shift+Enter for a new line")
+        self.go.setToolTip(self.prompt.toolTip())
         self.stop = button("Cancel", self.cancel)
         self.stop.hide()
         actions = row(self.go, self.stop)
@@ -1574,11 +1585,17 @@ class Images(QSplitter):
         elif not self.source.isNull():
             w, h = self.dimensions()
             pic = Picture(canvas_image(self.source, (w, h), self.expand.isChecked()))
-            pic.setAccessibleName("View original")
+            pic.setAccessibleName("Open original in viewer")
             pic.clicked.connect(lambda: self.inspect(None))
             self.grid.addWidget(pic, 0, 0)
-            cropped = not self.crop_note.isHidden()
-            self.guide.setText(f"{'Center crop' if cropped else 'Preview'}  ·  {w} × {h}  ·  Click for original")
+            if self.expand.isChecked():
+                label = "Extended canvas"
+            elif not self.crop_note.isHidden():
+                label = "Center crop"
+            else:
+                label = "Original" if self.source.size() == QSize(w, h) else "Resized preview"
+            action = "Open viewer" if label == "Original" else "View original"
+            self.guide.setText(f"{label}  ·  {w} × {h}  ·  {action}")
             self.guide.show()
         else:
             empty = QWidget()
