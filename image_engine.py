@@ -69,13 +69,16 @@ FORCEEDIT = {"flux": "ForceEdit-flux-3-image-klein.safetensors", "edit": "ForceE
 CONTROL = "Qwen-Image-2.1-Fun-Controlnet-Union"
 UNION = ("alibaba-pai/" + CONTROL, "8a4702014d4dabb5f896fcba917e2ee0a961465f")
 SLIM = ("Zigeng/SlimSAM-uniform-77", "79c09c1ce6b4ae51f00634ed171d9b8e888f6911")
+ASSISTANT_REPO = ("DreamFast/Qwen3-VL-4b-Heretic-ComfyUI", "c5bd34e940564e4b5b64286694d72f47f429c126")
+ASSISTANT = "qwen3-vl-4b-heretic_int8"
 EXTRAS = {
     "segment": ("SlimSAM · select objects", ("slimsam/config.json", "slimsam/preprocessor_config.json",
                                              "slimsam/model.safetensors")),
     "edges": ("ControlNet · keep edges", (f"model_patches/{CONTROL}.safetensors",)),
-    "assistant": ("Qwen3-VL · prompt help", (MODELS["flux"].files()[1],)),
+    "assistant": ("Qwen3-VL Heretic · prompt writer", (f"text_encoders/{ASSISTANT}.safetensors",)),
 }
 FILES = {
+    ASSISTANT: (ASSISTANT_REPO, 4836949032, "f70bc614fa5448fb11915fd03d9041dbacaff36f4bf1ca2c9761dbfb9842a436"),
     CONTROL: (UNION, 7550979904, "65d6b66d734da9e7ff5ef04e7db3a133553a52a3f29a7fcb3e9cce8fa21dcfcd"),
     "model": (SLIM, 38931272, "b0ee221e3d33935807a820c157fec81a537b3b9979edc88b148a8dae8bbdd5d2"),
     "config": (SLIM, 364, "75baa88a4780233d7a1d5525b702ab9552938d383f65f658d20e6c345d3f7eeb"),
@@ -370,17 +373,20 @@ class Engine:
 
     def suggest(self, png, goal, cancelled):
         if png:
-            instruction = ("Write one concise editing prompt for this picture in English. Name the visible subjects, "
-                           "describe exactly what should change and which details to keep. Return only the prompt. "
+            instruction = ("Write one concise editing prompt for this picture in English. Name the visible subjects "
+                           "and describe exactly what should change and what should stay the same. Follow the goal "
+                           "exactly and keep the details it asks to preserve. Return only the prompt. "
                            "Goal: " + (goal or "Remaster the textures and lighting while preserving the original style."))
         else:
-            instruction = ("Rewrite this idea as one concise image generation prompt. Keep the subject, style, "
-                           "counts, constraints and any quoted text exactly as requested. Add concrete details about "
-                           "composition, lighting and materials that fit the idea. Return only the prompt, no preamble. "
+            instruction = ("Turn this description into one concise image generation prompt in English. Follow the "
+                           "idea exactly: keep its subject, style, counts, constraints and any quoted text. Choose "
+                           "a pose and camera angle that shows requested details. Do not introduce unrelated "
+                           "subjects, objects or clothing. Add composition and lighting details that fit the idea. "
+                           "Return only the prompt, no preamble. "
                            "Idea: " + goal)
         graph = {
             "clip": {"class_type": "CLIPLoader", "inputs": {
-                "clip_name": MODELS["flux"].encoder + ".safetensors", "type": "stable_diffusion"}},
+                "clip_name": ASSISTANT + ".safetensors", "type": "stable_diffusion"}},
             "suggest": {"class_type": "TextGenerateV2", "inputs": {
                 "clip": ["clip", 0], "prompt": instruction,
                 "max_length": 180, "sampling_mode": "off"}},

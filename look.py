@@ -38,6 +38,7 @@ def icon(name, colour="#c4c6c7"):
     paths = {
         "library": "M3 4h4v16H3z M10 4h3v16h-3z M16 5l3-1 3 15-3 1z",
         "images": "M3 4h18v16H3z M3 17l6-6 4 4 3-3 5 5 M15 8a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
+        "create": "M4 4h16v12H9l-5 4z M8 8h8M8 12h5",
         "left": "M15 6l-6 6 6 6",
         "download": "M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5",
         "benchmark": "M3 19a10 10 0 1 1 18 0M12 14l5-6M5 14h1M12 6v1M18 14h1",
@@ -87,6 +88,12 @@ QFrame#sidebar, QFrame#top { background: #141617; }
 QFrame#sidebar { border-right: 1px solid #343638; }
 QFrame#top { border-bottom: 1px solid #343638; }
 QFrame#panel { background: #202223; }
+QFrame#chatComposer { background: #202223; border-top: 1px solid #343638; }
+QFrame#chatAttachment { background: #292c2d; border-radius: 5px; }
+QFrame#chatUser { background: #2b2e2f; border-radius: 8px; }
+QFrame#chatAssistant { background: #202223; border: 1px solid #343738; border-radius: 8px; }
+QPlainTextEdit#chatInput { font-size: 10.5pt; padding: 8px; }
+QFrame#chatUser QLabel, QFrame#chatAssistant QLabel { background: transparent; }
 QFrame#runtimeGroup { background: #222425; border: 1px solid #383b3c; border-radius: 9px; }
 QLabel#runtimeHeading { font-size: 11pt; font-weight: 600; color: #cccece; }
 QLabel#runtimeName { font-size: 12pt; font-weight: 650; color: #f3f1ea; }

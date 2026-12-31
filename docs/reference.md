@@ -138,6 +138,14 @@ Choose a private background chat cache folder under **Reusing earlier prompts**,
 > [!WARNING]
 > The files contain conversation data and let the engine reuse earlier work. They are not readable chat transcripts. Use private folders.
 
+## Create chat
+
+Open **Create** to make an image from a description, or attach a screenshot and ask for a changed version. You do not need to choose a model or write a prompt. The local uncensored Qwen3-VL prompt writer turns your request into an image prompt, and the image model renders it.
+
+Messages stay in the conversation. A follow-up without a new attachment edits the last result. Attach a new image to start from that instead. Each result is saved under `Pictures/PolyStudio/Create` with a matching JSON file containing the request, expanded prompt, dimensions and seed. Click the image path or **Open image** to view it outside Studio. **Open images** opens the folder. **New chat** starts fresh.
+
+If the prompt writer or image model is missing, Studio starts its download in the background. The first setup still uses the one-time **Images → Image setup…** dialog for ComfyUI itself. You can switch to other Studio pages while an image is rendering.
+
 ## Local images
 
 Open **Images → Image setup…**. The image engine is separate from the chat runtimes.
@@ -151,7 +159,7 @@ If another app already runs the same ComfyUI installation, you can opt into shar
 
 ### Models and comparisons
 
-**Models** lists supported releases offline, installed first. Filter by model, precision or publisher, for example `Qwen BF16`. Filtering keeps the current selection. **Select all** and **Clear** apply to visible, selectable models except MiniMax. Switch on a model to use it.
+**Images** is the advanced workspace for model choices, masks, references and comparisons. **Models** lists supported releases offline, installed first. Filter by model, precision or publisher, for example `Qwen BF16`. Filtering keeps the current selection. **Select all** and **Clear** apply to visible, selectable models except MiniMax. Switch on a model to use it.
 
 Click the download arrow and size to fetch only the missing files from Hugging Face. Studio creates the subfolders and checks each download. **Cancel** keeps partial files; click the remaining size to resume. You can generate with installed models during a download. Generation never triggers a download.
 
@@ -167,7 +175,7 @@ Click the **steps** count next to a model to tune it. Each step refines the imag
 
 The header tracks the current image and total count. With Qt WebSockets, Studio shows the current step, percentage and estimated time left in that stage. Decoding and saving follow. The times above results are individual measurements from submission to retrieval, including queueing and loading, excluding engine startup. Open a result to see its seed, steps and guidance.
 
-**Enhance prompt** uses the local Qwen3-VL 4B encoder shared with FLUX and Fibo. Type an idea or attach an image. Review and edit the suggestion, then choose **Use prompt** or **Discard**. With an image and no prompt, the assistant suggests a remaster.
+**Write prompt** uses a local, uncensored Qwen3-VL 4B model (Heretic). Type an idea or attach an image. Review and edit the suggestion, then choose **Use prompt** or **Discard**. With an image and no prompt, the assistant suggests a remaster. The separate model means FLUX and Fibo keep their original prompt encoder.
 
 **Negative prompt** applies to all selected models alongside any model-specific exclusions. It requires guidance above 1. Studio uses 2 for models set to 1 while the shared field has text, keeping the stored setting intact. For a comparison grid, choose guidance values above 1 yourself.
 

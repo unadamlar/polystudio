@@ -39,6 +39,7 @@ import usage  # noqa: E402
 from model_files import QUANT_IN_NAME, SHARD, by_flag, model_key, model_path, shards  # noqa: E402
 from benchmark import Benchmarks  # noqa: E402
 from chat import Chat  # noqa: E402
+from create_page import CreateChat  # noqa: E402
 from image_page import Images  # noqa: E402
 from connections import Connections  # noqa: E402
 from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING  # noqa: E402
@@ -1122,7 +1123,7 @@ class Manager(QWidget):
         brand.addWidget(QLabel('Poly<span style="font-weight:400">Studio</span>', objectName="brand"), 1)
         self.nav = []                                   # the pages, always reachable from the sidebar
         pages = (("library", "My models"), ("download", "Download models"), ("benchmark", "Benchmarks"),
-                 ("runtime", "Runtimes"), ("images", "Images"))
+                 ("runtime", "Runtimes"), ("create", "Create"), ("images", "Images"))
         for i, (symbol, text) in enumerate(pages):
             b = QPushButton(icon(symbol), "  " + text, objectName="nav",
                             checkable=True, autoExclusive=True, checked=i == 0,
@@ -1141,6 +1142,7 @@ class Manager(QWidget):
         vram_lay, self.vram_bar, self.vram_val = bar_row("VRAM")
         self.images = Images(self)
         self.images.sidebar.hide()
+        self.create = CreateChat(self, self.images)
         self.library, local = pane("sidebarModels", library, self.models, self.flush_btn)
         local.setContentsMargins(0, 0, 0, 0)
         local.setSpacing(5)
@@ -1406,6 +1408,7 @@ class Manager(QWidget):
         self.benchmarks.host = self
         self.pages.addWidget(pane("center", self.benchmarks)[0])
         self.pages.addWidget(self.runtime_page())
+        self.pages.addWidget(self.create)
         self.pages.addWidget(self.images)
         try:
             from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -1882,11 +1885,15 @@ class Manager(QWidget):
         self.refresh_models()
 
     def page_changed(self, i):
-        images = self.pages.currentWidget() is self.images
-        self.server_controls.setVisible(not images)
-        self.library.setVisible(not images)
+        current = self.pages.currentWidget()
+        images = current is self.images
+        create = current is self.create
+        self.server_controls.setVisible(not (images or create))
+        self.library.setVisible(not (images or create))
         self.images.toolbar.setVisible(images)
         self.images.sidebar.setVisible(images)
+        if create:
+            self.create.on_shown()
         self.update_buttons()
         self.stop_btn.setText("Stop model" if self.pages.currentWidget() is self.chat_view else "Stop")
         self.back_btn.setVisible(self.pages.currentWidget() is self.chat_view)
@@ -3962,7 +3969,7 @@ class Manager(QWidget):
             return
         if self.images.active:
             e.ignore()
-            self.pages.setCurrentWidget(self.images)
+            self.pages.setCurrentWidget(self.create if self.create.busy else self.images)
             question = "Cancel current and queued image work and close Studio?"
             if QMessageBox.question(self, "Images", question) == QMessageBox.StandardButton.Yes:
                 if self.images.active:

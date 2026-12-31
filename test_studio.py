@@ -52,7 +52,7 @@ import installer as I  # noqa: E402
 import llamacpp  # noqa: E402
 import manager as M  # noqa: E402
 from image_page import Comparison, combinations, result_settings
-from image_tools import Canvas, MaskDialog, blank, composite, extend
+from image_tools import Canvas, MaskDialog, blank, composite, extend, png
 
 assert M.UNIT == "polystrata-test" and M.ROOT == ROOT
 Yes, No, Save = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No, QMessageBox.StandardButton.Save
@@ -464,6 +464,9 @@ class StudioTest(unittest.TestCase):
 
     def test_image_enhancement_previews_text_or_image_and_keeps_the_original_until_accepted(self):
         p = self.image_page()
+        assistant = p.install.models / images.EXTRAS["assistant"][1][0]
+        assistant.write_bytes(b"x")
+        p.refresh_models()
         p.engine = mock.Mock(process=None, shared=False)
         p.engine.start.return_value = None
         p.engine.suggest.return_value = "Two red boats"
@@ -485,6 +488,119 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(p.engine.suggest.call_args.args[0].startswith(b"\x89PNG"))
         p.discard.click()
         self.assertFalse(p.prompt.toPlainText())
+
+    def test_image_prompt_writer_uses_heretic_encoder_for_text_and_image(self):
+        p = self.image_page()
+        writer = p.install.models / images.EXTRAS["assistant"][1][0]
+        writer.write_bytes(b"x")
+        engine = mock.Mock()
+        engine.execute.return_value = "Detailed prompt"
+        graph = images.Engine.suggest(engine, None, "A red boat", mock.Mock())
+        self.assertEqual(graph, "Detailed prompt")
+        clip = engine.execute.call_args.args[0]["clip"]["inputs"]
+        self.assertEqual(clip["clip_name"], images.ASSISTANT + ".safetensors")
+        self.assertNotIn("images.image1", engine.execute.call_args.args[0]["suggest"]["inputs"])
+        instruction = engine.execute.call_args.args[0]["suggest"]["inputs"]["prompt"]
+        self.assertIn("Follow the idea exactly", instruction)
+        self.assertNotIn("soles", instruction.split("Idea:")[0])
+        engine.upload.return_value = "reference.png"
+        images.Engine.suggest(engine, b"png", "", mock.Mock())
+        graph = engine.execute.call_args.args[0]
+        self.assertEqual(graph["suggest"]["inputs"]["images.image1"], ["source", 0])
+        self.assertEqual(graph["clip"]["inputs"]["clip_name"], images.ASSISTANT + ".safetensors")
+        self.assertIn("Remaster", graph["suggest"]["inputs"]["prompt"])
+        self.assertIn("Follow the goal exactly", graph["suggest"]["inputs"]["prompt"])
+
+    def test_create_chat_reimagines_a_screenshot_and_keeps_it_for_followups(self):
+        p = self.image_page()
+        (p.install.models / images.EXTRAS["assistant"][1][0]).write_bytes(b"x")
+        p.refresh_models()
+        c = self.w.create
+        self.w.nav[4].click()
+        self.assertIs(self.w.pages.currentWidget(), c)
+        self.assertFalse(self.w.server_controls.isVisible())
+        p.engine = mock.Mock(process=None, shared=False)
+        p.engine.start.return_value = None
+        p.engine.suggest.return_value = "A detailed remastered scene"
+        output = QImage(64, 48, QImage.Format.Format_RGB32)
+        output.fill(Qt.GlobalColor.red)
+        p.engine.render.return_value = (
+            png(output.scaled(1280, 720, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)), .2)
+        p.engine.upload.side_effect = lambda data: data
+
+        def sync(fn, done):
+            try:
+                value = fn()
+            except Exception as err:
+                value = err
+            done(value)
+
+        p.background.run = sync
+        screenshot = QImage(256, 144, QImage.Format.Format_RGB32)
+        screenshot.fill(Qt.GlobalColor.blue)
+        c.attach(screenshot)
+        c.input.setPlainText("Remaster this scene in a warmer style")
+        c.send()
+        self.assertFalse(c.busy)
+        self.assertFalse(c.last_image.isNull())
+        self.assertEqual(c.turns[1]["prompt"], "A detailed remastered scene")
+        self.assertEqual(c.last_image.size().width(), 1280)
+        self.assertEqual(c.last_image.size().height(), 720)
+        self.assertTrue(c.turns[1]["path"].is_file())
+        self.assertTrue(c.turns[1]["path"].with_suffix(".json").is_file())
+        call = p.engine.render.call_args
+        self.assertEqual(call.args[0], "turbo")
+        self.assertEqual(call.args[2:4], (1280, 736))
+        self.assertIsNotNone(call.args[5])
+        self.assertTrue(p.engine.suggest.call_args.args[0].startswith(b"\x89PNG"))
+        c.input.setPlainText("Make the lighting cooler")
+        c.send()
+        self.assertEqual(p.engine.suggest.call_args.args[0][:4], b"\x89PNG")
+        self.assertIsNotNone(p.engine.render.call_args.args[5])
+        self.assertEqual(len([turn for turn in c.turns if turn["role"] == "assistant"]), 2)
+        c.new_chat()
+        self.assertEqual(c.turns, [])
+        self.assertTrue(c.last_image.isNull())
+        self.assertTrue(c.new.isEnabled())
+
+    def test_create_chat_starts_a_missing_model_download_automatically(self):
+        p = self.image_page()
+        c = self.w.create
+        self.w.nav[4].click()
+        c.input.setPlainText("A stone bridge")
+        with mock.patch.object(p, "model_details") as get:
+            c.send()
+            get.assert_called_once_with("assistant", download=True)
+        self.assertFalse(c.busy)
+        self.assertIn("Getting the prompt writer ready", c.turns[-1]["label"].text())
+        self.assertEqual(c.input.toPlainText(), "A stone bridge")
+
+    def test_create_chat_keeps_browsing_available_and_reports_failures(self):
+        p = self.image_page()
+        (p.install.models / images.EXTRAS["assistant"][1][0]).write_bytes(b"x")
+        p.refresh_models()
+        c = self.w.create
+        c.input.setPlainText("A quiet forest")
+        p.engine = mock.Mock(process=None, shared=False)
+        p.engine.start.return_value = None
+        p.engine.suggest.side_effect = RuntimeError("engine unavailable")
+
+        def sync(fn, done):
+            try:
+                value = fn()
+            except Exception as err:
+                value = err
+            done(value)
+
+        p.background.run = sync
+        c.send()
+        self.assertFalse(c.busy)
+        self.assertTrue(p.search.isEnabled())
+        self.assertIn("engine unavailable", c.turns[-1]["label"].text())
+        p.active = True
+        c.input.setPlainText("Another image")
+        c.send()
+        self.assertIn("still running", c.turns[-1]["label"].text())
 
     def test_image_negative_prompt_combines_per_model_and_survives_restore(self):
         p = self.image_page()

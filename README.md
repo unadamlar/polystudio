@@ -29,13 +29,15 @@ Use **Stop** when you’re done. Closing the window can leave the model running.
 
 ## Create and edit images
 
-Open **Images → Image setup…** to find [ComfyUI](https://github.com/Comfy-Org/ComfyUI), choose paths manually or install a separate copy. Studio starts it in the background when needed. Under **Models**, switch on installed models or click a download size to fetch missing files. Use **⋯** for details, verification and removal. [Setup and supported models](docs/reference.md#local-images)
+Open **Create** and describe what you want in plain language, or attach a screenshot and say how it should change. Attach a new screenshot to replace the current source; follow-up messages reuse the last result. Generated images are saved under `Pictures/PolyStudio/Create` with their prompts. **Shift+Enter** adds a new line. **Send** turns into **Stop** while an image is being made. [Create chat and local images](docs/reference.md#create-chat)
+
+**Images** is the advanced workspace. Open **Images → Image setup…** to find [ComfyUI](https://github.com/Comfy-Org/ComfyUI), choose paths manually or install a separate copy. Studio starts it in the background when needed. Under **Models**, switch on installed models or click a download size to fetch missing files. Use **⋯** for details, verification and removal. [Setup and supported models](docs/reference.md#local-images)
 
 Type a prompt and press **Enter** to generate. **Shift+Enter** adds a new line. To edit, drop an image into the page or paste one into the prompt box, then describe what should change. Pick a **Canvas** preset or type the width and height in pixels. Check the crop in the preview.
 
 While images render, browse **Sessions**, edit a result or press **Enter** again to queue another prompt. Studio runs submissions in order with the settings you chose for each. **Cancel current** skips to the next submission. Right-click a waiting session to **Remove from queue**.
 
-**Enhance prompt** suggests a more detailed prompt locally, with or without a reference image. Edit the suggestion and choose **Use prompt** or **Discard**. The **Negative prompt** field tells all selected models what to avoid.
+**Write prompt** turns a rough description into a detailed image prompt locally, with or without a reference image. Edit the suggestion and choose **Use prompt** or **Discard**. The **Negative prompt** field tells all selected models what to avoid.
 
 **Paint mask…** limits changes to a selection. **Extend edges** fills the extra space on a wider or taller canvas. **Edit strength** controls how far the model can move from the source. Try **Presets…** for remaster settings. [Selection, ControlNet and references](docs/reference.md#editing-an-image)
 

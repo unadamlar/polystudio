@@ -28,7 +28,7 @@ NOTES = {
     "minimax": "Manual installation only. Check the licence for the location of this computer before use.",
     "edges": "Guide Qwen Image 2.1 using outlines detected in the source. Requires regular Qwen Image 2.1 separately.",
     "segment": "Select an object with a click in Paint mask. Runs locally on CPU using ComfyUI’s Python and Transformers.",
-    "assistant": "Enhance a prompt with or without an image. Reuses the Qwen3-VL 4B encoder from FLUX and Fibo.",
+    "assistant": "Write a detailed image prompt from your description or an image. Local uncensored Qwen3-VL 4B.",
 }
 TITLES = {**{k: m.name for k, m in MODELS.items()}, **{k: v[0] for k, v in EXTRAS.items()}}
 

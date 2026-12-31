@@ -496,9 +496,10 @@ class Images(QSplitter):
         self.negative = QLineEdit(placeholderText="Negative prompt · what to avoid", accessibleName="Negative prompt",
                                   clearButtonEnabled=True)
         self.negative.setToolTip("Applies to all selected models, in addition to any model-specific negative prompt.")
-        self.suggest = button("Enhance prompt", self.suggest_prompt, "linkbtn")
+        self.suggest = button("Write prompt", self.suggest_prompt, "linkbtn")
         self.suggest.setStyleSheet("QPushButton:disabled { color: #a4a7a9; }")
-        self.suggest.setToolTip("Use local Qwen3-VL 4B to rewrite your prompt. Review the suggestion before using it.")
+        self.suggest.setToolTip("Use local uncensored Qwen3-VL 4B to write a prompt from your description. "
+                                 "Review it before using it.")
         form.addLayout(row(self.negative, self.suggest))
         self.guidance_hint = QLabel("Negative prompt: guidance 1 will run at 2.", objectName="muted", wordWrap=True)
         form.addWidget(self.guidance_hint)
@@ -1397,7 +1398,7 @@ class Images(QSplitter):
         goal = self.prompt.toPlainText().strip()
         source = self.source.cacheKey()
         self.clear_suggestion()
-        self.state.setText("Qwen3-VL 4B · Enhancing prompt")
+        self.state.setText("Qwen3-VL Heretic · Writing prompt")
 
         def done(result):
             self.stop_engine_task(result if isinstance(result, Exception) else None)
