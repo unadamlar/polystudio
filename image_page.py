@@ -1546,7 +1546,13 @@ class Images(QSplitter):
     def inspect(self, key, preview=False):
         dialog = QDialog(self, windowTitle="View image")
         layout = QVBoxLayout(dialog)
-        keys = self.ordered(self.pictures) if key else [None]
+        # A batch can advance to another run while this dialog is open.
+        pictures = self.pictures.copy() if key else {}
+        keys = self.ordered(pictures) if key else [None]
+        titles = {name: self.result_title(name) for name in pictures}
+        descriptions = {name: self.result_details(name) for name in pictures}
+        favorites = self.info.get("favorites", []) if key else []
+        editable = bool(key and not self.active)
         source = self.source
         if preview:
             size = self.dimensions()
@@ -1565,7 +1571,7 @@ class Images(QSplitter):
                             else "Original", None)
         if key:
             for name in keys:
-                against.addItem(self.result_title(name), name)
+                against.addItem(titles[name], name)
             pair = key.removesuffix("-base") if key.endswith("-base") else key + "-base"
             if pair in keys:
                 against.setCurrentIndex(against.findData(pair))
@@ -1575,9 +1581,9 @@ class Images(QSplitter):
         upscale = button("Upscale 4×", lambda: dialog.done(3))
         creative = button("Creative upscale…", lambda: dialog.done(4))
         creative.setToolTip("Prepare a larger image and a low-strength detail pass. Review the prompt before generating.")
-        creative.setVisible(bool(key and not self.active))
+        creative.setVisible(editable)
         favorite = button("Favorite", lambda: star())
-        favorite.setVisible(bool(key and not self.active))
+        favorite.setVisible(editable)
         hint = QLabel(objectName="muted")
         layout.addLayout(row(against, None, hint, None, title, meta))
         layout.addWidget(canvas, 1)
@@ -1588,13 +1594,13 @@ class Images(QSplitter):
 
         def change_reference():
             ref = against.currentData()
-            image = read_image(self.pictures[ref]) if ref else source
+            image = read_image(pictures[ref]) if ref else source
             if image.isNull():
                 QMessageBox.warning(dialog, "View image", "The comparison image is missing or unreadable.")
                 return
             canvas.source = image
             hint.setText("Hold Space for comparison" if ref else "Hold Space for original")
-            against.setToolTip(self.result_details(ref) if ref else "Reference used for this edit")
+            against.setToolTip(descriptions[ref] if ref else "Reference used for this edit")
             canvas.update()
 
         def change_mode(value):
@@ -1602,16 +1608,20 @@ class Images(QSplitter):
             canvas.update()
 
         def star():
+            nonlocal favorites
             self.toggle_favorite(key)
-            title.setText(self.result_title(key))
-            favorite.setText("Unfavorite" if key in self.info["favorites"] else "Favorite")
+            favorites = self.info.get("favorites", [])
+            titles[key] = self.result_title(key)
+            title.setText(titles[key])
+            against.setItemText(against.findData(key), titles[key])
+            favorite.setText("Unfavorite" if key in favorites else "Favorite")
 
         def show(index):
             nonlocal key
             previous = key
             key = keys[index % len(keys)]
-            title.setText(self.result_title(key) if key else "Canvas preview" if preview else "Original")
-            image = read_image(self.pictures[key]) if key else source
+            title.setText(titles[key] if key else "Canvas preview" if preview else "Original")
+            image = read_image(pictures[key]) if key else source
             if image.isNull():
                 dialog.reject()
                 QMessageBox.warning(self, "View image", "The image is missing or unreadable.")
@@ -1620,8 +1630,9 @@ class Images(QSplitter):
             canvas.update()
             meta.setText(f"{image.width()} × {image.height()}")
             if key:
-                favorite.setText("Unfavorite" if key in self.info.get("favorites", []) else "Favorite")
-                details.setText(self.result_details(key))
+                details.setText(descriptions[key])
+            if editable:
+                favorite.setText("Unfavorite" if key in favorites else "Favorite")
                 creative.setEnabled(max(image.width(), image.height()) < 2048 and not key.startswith("minimax"))
                 upscale.setText("View 4×" if self.large_path(key).is_file() else "Upscale 4×")
                 upscale.setToolTip(f"Real-ESRGAN · {image.width() * 4} × {image.height() * 4} · Separate PNG in this run’s folder")
@@ -1649,7 +1660,7 @@ class Images(QSplitter):
         if not show(keys.index(key)):
             dialog.deleteLater()
             return
-        if compare and (canvas.source.isNull() or against.currentData()):
+        if compare:
             change_reference()
         actions = row(mode, button("−", lambda: canvas.magnify(.8)), button("Fit", lambda: canvas.magnify(0)),
                       button("+", lambda: canvas.magnify(1.25)), None)
@@ -1672,8 +1683,8 @@ class Images(QSplitter):
         actions.addStretch()
         actions.addWidget(creative)
         actions.addWidget(upscale)
-        upscale.setVisible(bool(key and not self.active))
-        if key and not self.active:
+        upscale.setVisible(editable)
+        if editable:
             actions.addWidget(button("Edit this image", lambda: dialog.done(2), "primary"))
         actions.addWidget(button("Close", dialog.reject))
         layout.addLayout(actions)

@@ -49,7 +49,7 @@ import image_engine as images  # noqa: E402
 import installer as I  # noqa: E402
 import llamacpp  # noqa: E402
 import manager as M  # noqa: E402
-from image_page import combinations
+from image_page import Comparison, combinations
 from image_tools import Canvas, blank, composite, extend
 
 assert M.UNIT == "polystrata-test" and M.ROOT == ROOT
@@ -612,6 +612,35 @@ class StudioTest(unittest.TestCase):
         self.assertNotIn("anchor", p.snapshot()[1])
         p.attach(p.source)
         self.assertIsNone(p.anchor)
+
+    def test_open_comparison_stays_on_its_batch_input(self):
+        p = self.image_page()
+        original = blank(QImage(512, 320, QImage.Format.Format_RGB32).size())
+        p.attach(original)
+        p.set_size(512, 320)
+        p.current, p.info = p.snapshot()
+        for i, key in enumerate(("flux", "flux-2")):
+            path = p.current / f"{key}.png"
+            original.save(str(path))
+            p.pictures[key] = path
+            p.info["results"][key] = {"seed": i, "seconds": 1}
+        p.active = True
+
+        def navigate(dialog):
+            self.assertTrue(any("Hold Space" in label.text() for label in dialog.findChildren(M.QLabel)))
+            other = p.store / "other.png"
+            image = original.copy()
+            image.fill(Qt.GlobalColor.red)
+            image.save(str(other))
+            p.pictures = {"flux-2": other}
+            p.info = {"results": {"flux-2": {"seed": 99}}}
+            next(b for b in dialog.findChildren(M.QPushButton) if b.accessibleName() == "Right").click()
+            self.assertEqual(dialog.findChild(Comparison).image, original)
+            self.assertTrue(any("Seed 1 " in label.text() for label in dialog.findChildren(M.QLabel)))
+            return 0
+
+        with mock.patch.object(QDialog, "exec", navigate):
+            p.inspect("flux")
 
     def test_grid_runs_each_input_with_identical_seeds_and_records_settings(self):
         p = self.image_page()
