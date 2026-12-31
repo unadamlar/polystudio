@@ -2086,12 +2086,15 @@ class Images(QSplitter):
                 self.refresh_models()
                 self.catalog(key)
                 return
-        if "minimax" in self.selected() and QMessageBox.question(
+        if "minimax" in self.selected() and not self.settings.value("minimaxLicenceAccepted", False, type=bool):
+            answer = QMessageBox.question(
                 self, "MiniMax H3 Image", "MiniMax restricts where you may use these weights. Check the model licence "
                 "for the location of this computer. Are you authorised to run it here?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No
-        ) != QMessageBox.StandardButton.Yes:
-            return
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self.settings.setValue("minimaxLicenceAccepted", True)
         self.skipped = []
         if self.batch:
             ready = []

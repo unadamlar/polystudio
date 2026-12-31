@@ -560,6 +560,22 @@ class StudioTest(unittest.TestCase):
         self.assertNotIn("edit", p.selected())
         self.assertTrue(p.source.isNull())
 
+    def test_minimax_only_remembers_licence_acceptance(self):
+        p = self.image_page()
+        self.addCleanup(p.settings.remove, "minimaxLicenceAccepted")
+        p.prompt.setPlainText("Sailboat")
+        p.models["minimax"].click()
+        self.w.srv = {}
+        self.answers = [No, Yes, No]
+        with mock.patch.object(p, "start_engine") as start:
+            p.go.click()
+            start.assert_not_called()
+            p.go.click()
+            start.assert_called_once()
+            p.go.click()
+            self.assertEqual(start.call_count, 2)
+            self.assertEqual(self.answers, [No])
+
     def test_images_keep_partial_results_and_share_one_seed(self):
         p = self.image_page()
         p.prompt.setPlainText("Sailboat")
