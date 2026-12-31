@@ -669,6 +669,32 @@ class StudioTest(unittest.TestCase):
         with mock.patch.object(QDialog, "exec", navigate):
             p.inspect("flux")
 
+    def test_batch_skips_fitting_and_disappearing_files_without_losing_later_inputs(self):
+        p = self.image_page()
+        paths = [str(p.store / name) for name in ("fits.png", "one.png", "lost.png", "two.png")]
+        for i, path in enumerate(paths):
+            image = QImage(512 if i else 640, 320, QImage.Format.Format_RGB32)
+            image.fill(Qt.GlobalColor.red)
+            image.save(path)
+        p.load_files(paths)
+        p.set_size(640, 320)
+        p.expand.click()
+        p.prompt.setPlainText("Continue the scene")
+        self.assertIn("1 skipped", p.batch_button.text())
+        self.assertEqual(p.go.text(), "Generate 3 images")
+        Path(paths[2]).unlink()
+        p.stream = mock.Mock()
+        p.engine = mock.Mock(process=None, shared=False)
+        p.engine.start.return_value = None
+        p.engine.render.side_effect = lambda *a, **kw: (Path(paths[0]).read_bytes(), 1.)
+        p.background.run = lambda fn, done: done(fn())
+        p.go.click()
+        self.assertEqual(p.engine.render.call_count, 2)
+        self.assertEqual([info["filename"] for _, info in p.records.values()], ["two.png", "one.png"])
+        self.assertIn("Skipped 2", p.message.text())
+        self.assertIn("lost.png", p.message.toolTip())
+        self.assertFalse(p.batch)
+
     def test_grid_runs_each_input_with_identical_seeds_and_records_settings(self):
         p = self.image_page()
         paths = [str(p.store / name) for name in ("first.png", "next.png")]

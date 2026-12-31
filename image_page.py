@@ -28,6 +28,7 @@ from PyQt6.QtGui import (
     QDesktopServices,
     QIcon,
     QImage,
+    QImageIOHandler,
     QImageReader,
     QIntValidator,
     QPainter,
@@ -344,6 +345,14 @@ def read_image(path):
     reader = QImageReader(str(path))
     reader.setAutoTransform(True)
     return reader.read()
+
+
+def input_size(path):
+    reader = QImageReader(str(path))
+    size = reader.size()
+    if reader.transformation() & QImageIOHandler.Transformation.TransformationRotate90:
+        size.transpose()
+    return size
 
 
 class Images(QSplitter):
@@ -873,7 +882,12 @@ class Images(QSplitter):
         self.paint.setEnabled(not self.expand.isChecked())
         self.expand.setEnabled(not masked)
         self.batch_button.setVisible(bool(self.batch))
-        self.batch_button.setText(f"Batch · {1 + len(self.batch)} files · Review…")
+        skipped = sum(bool(self.batch_problem(size)) for _, size in self.batch)
+        fits = self.expand.isChecked() and bool(self.batch_problem(self.source.size()))
+        if self.batch and fits:
+            skipped += 1
+        files = 1 + len(self.batch) - skipped
+        self.batch_button.setText(f"Batch · {files} ready" + (f" · {skipped} skipped" if skipped else "") + " · Review…")
         self.runs.setEnabled(not self.sweep)
         self.compare_settings.setText(f"Clear grid · {len(self.sweep)} combinations" if self.sweep else "Compare settings…")
         n = len(self.selected())
@@ -888,7 +902,7 @@ class Images(QSplitter):
         w, h = self.dimensions()
         if masked and self.mask.size() != QSize(w, h):
             blocked = "Size changed. Repaint the mask or return to its original size."
-        elif self.expand.isChecked() and (w, h) == proportional_size(self.source, w):
+        elif fits and (not self.batch or not files):
             blocked = "Choose a wider or taller canvas to extend the edges."
         elif self.amount.value() < 100 and self.models["turbo"].isChecked():
             blocked = "Qwen Turbo needs 100% edit strength. Use regular Qwen for lower values."
@@ -910,7 +924,7 @@ class Images(QSplitter):
         available = [box for key, box in self.models.items() if key != "minimax" and box.isEnabled()]
         self.all.setText("Clear" if available and all(box.isChecked() for box in available) else "Select all")
         self.all.setEnabled(bool(available))
-        total = count * (len(self.batch) + 1)
+        total = count * files
         self.go.setText(f"Generate {total} images" if total > 1 else "Generate")
         valid = not self.seed.text() or (self.seed.text().isdecimal() and self.seed.hasAcceptableInput())
         ratio = .25 <= w / h <= 4
@@ -929,7 +943,7 @@ class Images(QSplitter):
                              "Choose at least one model." if not n else
                              blocked if blocked else
                              "Changing size starts a new ForceEdit sequence." if restart else
-                             f"{len(self.batch) + 1} files · {count} per file · Same canvas and seed." if self.batch else
+                             f"{files} ready · {count} per file · Same canvas and seed." if self.batch else
                              "Every setting uses the same seed. Changing the model or tuning clears the grid." if self.sweep else
                              "Large canvas. Rendering may need more GPU memory." if w * h > 1_600_000 else
                              "Includes matching images with and without LoRA." if count > n * self.runs.value() else
@@ -957,25 +971,44 @@ class Images(QSplitter):
     def load_files(self, paths):
         if not paths or self.active:
             return
-        if self.attach(read_image(paths[0])):
-            self.filename = Path(paths[0]).name
-            self.batch = paths[1:]
-            self.update_action()
+        for i, path in enumerate(paths):
+            image = read_image(path)
+            if not image.isNull() and .25 <= image.width() / image.height() <= 4:
+                self.attach(image)
+                self.filename = Path(path).name
+                self.batch = [(p, input_size(p)) for p in paths[:i] + paths[i + 1:]]
+                self.update_action()
+                return
+        QMessageBox.warning(self, "Add image", "Choose a readable image between 1:4 and 4:1.")
+
+    def batch_problem(self, size):
+        if size.isEmpty():
+            return "Unreadable image"
+        if not .25 <= size.width() / size.height() <= 4:
+            return "Unsupported aspect ratio"
+        if self.expand.isChecked() and self.dimensions() == proportional_size(size, self.wide.value()):
+            return "Already fits the canvas"
+        return ""
 
     def review_batch(self):
         dialog = QDialog(self, windowTitle="Batch inputs")
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("Each file is processed separately. Uncheck files to skip them."))
+        layout.addWidget(QLabel("Uncheck queued files to remove them. Incompatible files are skipped."))
         items = QListWidget()
         layout.addWidget(items)
-        items.addItem("1 · " + self.filename)
-        for path in self.batch:
-            item = QListWidgetItem(Path(path).name, items)
+        for i, (path, size) in enumerate([(self.filename, self.source.size()), *self.batch]):
+            reason = self.batch_problem(size)
+            label = f"Skip · {reason}" if reason else f"{size.width()} × {size.height()}"
+            item = QListWidgetItem(f"{Path(path).name} · {label}", items)
             item.setToolTip(path)
-            item.setCheckState(Qt.CheckState.Checked)
+            if reason:
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+            elif i:
+                item.setCheckState(Qt.CheckState.Checked)
         layout.addLayout(row(None, button("Cancel", dialog.reject), button("Apply", dialog.accept, "primary")))
         if dialog.exec():
-            self.batch = [path for i, path in enumerate(self.batch, 1) if items.item(i).checkState() == Qt.CheckState.Checked]
+            self.batch = [entry for i, entry in enumerate(self.batch, 1)
+                          if not items.item(i).flags() or items.item(i).checkState() == Qt.CheckState.Checked]
             self.update_action()
         dialog.deleteLater()
 
@@ -1815,6 +1848,23 @@ class Images(QSplitter):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No
         ) != QMessageBox.StandardButton.Yes:
             return
+        self.skipped = []
+        if self.batch:
+            ready = []
+            for path, size in self.batch:
+                reason = self.batch_problem(size)
+                if reason:
+                    self.skipped.append(f"{Path(path).name}: {reason}")
+                else:
+                    ready.append((path, size))
+            self.batch = ready
+            if reason := self.batch_problem(self.source.size()):
+                self.skipped.append(f"{self.filename}: {reason}")
+                if not self.next_input():
+                    self.update_action()
+                    self.message.setText("No compatible files left. Check the batch inputs.")
+                    self.message.show()
+                    return
         saved = self.snapshot()
         if not saved:
             return
@@ -1835,19 +1885,24 @@ class Images(QSplitter):
         self.inputs = {}
         self.area = self.mask
 
+    def next_input(self):
+        while self.batch:
+            path, _ = self.batch.pop(0)
+            source = read_image(path)
+            if reason := self.batch_problem(source.size()):
+                self.skipped.append(f"{Path(path).name}: {reason}")
+                continue
+            self.source = source
+            self.filename = Path(path).name
+            self.source_sizes()
+            self.custom_size()
+            return True
+        return False
+
     def advance_batch(self):
-        path = self.batch[0]
-        source = read_image(path)
-        if source.isNull() or not .25 <= source.width() / source.height() <= 4:
-            raise ValueError(f"Cannot use {path}. Check the file and aspect ratio.")
-        if self.expand.isChecked() and self.dimensions() == proportional_size(source, self.wide.value()):
-            raise ValueError(f"{path} already fits the canvas. There are no edges to extend.")
         previous = self.info
-        self.batch.pop(0)
-        self.source = source
-        self.filename = Path(path).name
-        self.source_sizes()
-        self.set_size(*previous["size"])
+        if not self.next_input():
+            return
         saved = self.snapshot(batch_seed=previous["seed"])
         if not saved:
             raise OSError("Couldn’t save the next batch input.")
@@ -2045,6 +2100,9 @@ class Images(QSplitter):
             self.message.setToolTip(message)
             if len(message) > 200:
                 message = message[:200] + "…"
+        if self.skipped:
+            self.message.setToolTip("\n".join([message, *self.skipped]))
+            message += f"  ·  Skipped {len(self.skipped)} (hover for details)"
         self.message.setText(message)
         self.message.show()
         self.load_history()
