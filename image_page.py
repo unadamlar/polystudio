@@ -834,6 +834,7 @@ class Images(QSplitter):
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(MODELS[key].name, objectName="modelTitle"))
         layout.addWidget(QLabel("Separate values with commas. Every combination uses the same seed."))
+
         def values(field):
             unique = dict.fromkeys(entry[field] for entry in self.sweep if field in entry)
             return ", ".join(map(str, unique)) if unique else f"{settings.get(field, 1):g}"
@@ -1005,7 +1006,7 @@ class Images(QSplitter):
             reason = self.batch_problem(size)
             label = f"Skip · {reason}" if reason else f"{size.width()} × {size.height()}"
             item = QListWidgetItem(f"{Path(path).name} · {label}", items)
-            item.setToolTip(path)
+            item.setToolTip(str(path))
             if reason:
                 item.setFlags(Qt.ItemFlag.NoItemFlags)
             elif i:
@@ -1231,10 +1232,10 @@ class Images(QSplitter):
                     continue
                 name = info.get("name") or info.get("setup") or " ".join(info["prompt"].split())
                 label = "Saved setup" if info.get("name") else info["date"]
-                if "qwen" in info.get("models", []) and (control := info.get("tuning", {}).get("qwen", {}).get("control")):
-                    name = f"ControlNet {control:g} · {name}"
                 if info.get("filename") and not info.get("name"):
                     name = info["filename"] + " · " + name
+                if "qwen" in info.get("models", []) and (control := info.get("tuning", {}).get("qwen", {}).get("control")):
+                    name = f"ControlNet {control:g} · {name}"
                 if info.get("favorites"):
                     name = "★ " + name
                 if info.get("results"):

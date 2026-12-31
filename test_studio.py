@@ -759,6 +759,9 @@ class StudioTest(unittest.TestCase):
         self.assertIn("ControlNet 0.8", p.models["qwen"].text())
         p.snapshot("Use outlines")
         self.assertIn("ControlNet 0.8", p.history.item(0).text())
+        p.filename = "Long screenshot filename that fills the sidebar.png"
+        p.snapshot()
+        self.assertTrue(p.history.item(1).text().startswith("ControlNet 0.8"))
 
     def test_grid_runs_each_input_with_identical_seeds_and_records_settings(self):
         p = self.image_page()
