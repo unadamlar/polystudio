@@ -19,7 +19,7 @@ DIST = ROOT / "dist"
 PYTHONS = ROOT / "build/python"
 FILES = ["manager.py", "installer.py", "benchmark.py", "usage.py", "tuning.py", "schema.py", "look.py", "llamacpp.py", "connections.py",
          "model_files.py", "profiles.py", "polystrata.py", "strata.py", "updates.py", "chat.py", "chat.html", "polystudio.svg",
-         "image_engine.py", "image_catalog.py", "image_page.py"]
+         "image_engine.py", "image_catalog.py", "image_page.py", "image_forceedit.py", "ForceEdit-LICENSE"]
 
 
 def icon(path, size):

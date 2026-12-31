@@ -56,6 +56,23 @@ real_run = subprocess.run
 
 
 class ImageRecipes(unittest.TestCase):
+    def test_forceedit_blends_both_conditions_and_commits_the_decoded_image(self):
+        for key, name in images.FORCEEDIT.items():
+            args = (key, "Green doors", 640, 384, 42, "input.png")
+            self.assertNotIn("anchor", images.workflow(*args, lora=name))
+            graph = images.workflow(*args, lora=name, anchor_source="before", anchor_target="after")
+            self.assertEqual(graph["anchor"]["inputs"]["source"], "before")
+            sample = graph["sample"]["inputs"]
+            self.assertEqual([sample[k] for k in ("positive", "negative", "sampler")],
+                             [["anchor", i] for i in range(3)])
+            self.assertEqual(sample["noise_seed"], 42)
+            self.assertEqual(graph["commit"]["inputs"]["image"], ["decode", 0])
+            self.assertEqual(graph["save"]["inputs"]["images"], ["commit", 0])
+            with self.assertRaises(ValueError):
+                images.workflow(*args, lora="other.safetensors", anchor_target="after")
+            with self.assertRaises(ValueError):
+                images.workflow(*args, lora=name, steps=1, anchor_target="after")
+
     def test_lora_changes_only_the_denoiser_and_negative_prompt_needs_guidance(self):
         graph = images.workflow("flux", "Boat", 704, 640, 42, cfg=2, negative="text",
                                 lora="style.safetensors", strength=.7)
@@ -515,6 +532,48 @@ class StudioTest(unittest.TestCase):
         p.refresh_models()
         self.assertFalse(p.go.isEnabled())
         self.assertIn("Missing LoRA", p.message.text())
+
+    def test_forceedit_follows_only_the_chosen_variation_and_survives_history(self):
+        p = self.image_page()
+        adapter = p.install.models / "loras/flux" / images.FORCEEDIT["flux"]
+        adapter.parent.mkdir(parents=True)
+        adapter.touch()
+        p.attach(QImage(512, 320, QImage.Format.Format_RGB32))
+        p.set_size(512, 320)
+        p.prompt.setPlainText("Blue carpet")
+        p.tuning["flux"].update(lora=adapter.name, strength=1., compare=True, pab=True)
+        p.runs.setValue(2)
+        p.stream = mock.Mock()
+        p.engine = mock.Mock(process=None, shared=False)
+        p.engine.start.return_value = None
+        p.background.run = lambda fn, done: done(fn())
+
+        def render(*args, **settings):
+            if "anchor_out" in settings:
+                path = settings["anchor_out"]
+                path.write_bytes(path.stem.encode())
+            return p.engine.upload.call_args.args[0], 1.
+
+        p.engine.render.side_effect = render
+        p.go.click()
+        self.assertFalse((p.current / "flux-base.safetensors").exists())
+        self.assertIn("ForceEdit", p.result_title("flux-2"))
+        with mock.patch.object(QDialog, "exec", return_value=2):
+            p.inspect("flux-2")
+        p.prompt.setPlainText("Green doors")
+        folder, info = p.snapshot("Continue")
+        self.assertEqual(info["anchor"], "flux")
+        self.assertEqual((folder / "input.safetensors").read_bytes(), b"flux-2")
+        p.reset()
+        p.restore(p.history.item(0))
+        p.go.click()
+        call = p.engine.render.call_args.kwargs
+        self.assertEqual(call["anchor_in"].read_bytes(), b"flux-2")
+        self.assertNotEqual(call["anchor_in"], call["anchor_out"])
+        p.set_size(511, 320)
+        self.assertNotIn("anchor", p.snapshot()[1])
+        p.attach(p.source)
+        self.assertIsNone(p.anchor)
 
     def test_upscale_saves_a_separate_copy_and_keeps_the_batch(self):
         p = self.image_page()

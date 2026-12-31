@@ -140,7 +140,7 @@ Use **Images → Image setup…** with an existing ComfyUI installation. The ima
 
 1. Select the ComfyUI folder containing `main.py` and the Python executable you use to run it. Pick the executable inside its virtual environment, even if it links to another Python.
 2. Select the parent of `diffusion_models`, `text_encoders` and `vae`, or an empty folder. Save, then open **Browse & download…**. You can also get there from **Download models → Image models…**.
-3. Use a recent ComfyUI with the built-in nodes for your models. Studio starts a loopback-only process with `--offline`, custom nodes disabled and a temporary working directory. **Release memory** stops it. Studio also stops it after three idle minutes, when you start a chat model or when Studio closes.
+3. Use a recent ComfyUI with the built-in nodes for your models. Studio starts a loopback-only process with `--offline` and a temporary working directory. Only Studio’s bundled ForceEdit module is allowed as a custom node. **Release memory** stops the process. Studio also stops it after three idle minutes, when you start a chat model or when Studio closes.
 
 If another app already runs the same ComfyUI installation, you can opt into sharing its port in **Image setup…**. The server must have been started with the absolute path to the same `main.py`, `--offline` and `--listen 127.0.0.1`. It must have access to the same model files. If the port is closed, Studio starts its own process. Other clients on a shared engine may see the prompts and images in its job history and temporary files. Studio cancels only its own job and leaves the shared process and its memory cache running.
 
@@ -166,9 +166,17 @@ Open **steps · LoRA…** beside the model. A LoRA modifies the model’s style 
 
 **Open LoRA folder** opens `loras/<model key>` under your image models folder. Put a compatible model-only ComfyUI `.safetensors` adapter there and click **Refresh**. Studio lists files by folder; it cannot tell whether an arbitrary file has the correct weights. Check the exact model and version. A missing adapter blocks regeneration until you restore it or choose **Off**. Weights are separate from Studio.
 
-- [ForceEdit for FLUX.3 Klein](https://huggingface.co/ming0531/ForceEdit-flux-3-image-klein) and [ForceEdit for Fibo Edit Turbo](https://huggingface.co/ming0531/ForceEdit-Fibo-2.0-edit-turbo) target successive edits. Start at strength 1 with a reference and the default steps. The original Diffusers files require conversion: the installed copies use native ComfyUI projection names and combine the separate attention matrices. Studio applies only the adapter; it does not run ForceEdit’s separate progressive anchor blending algorithm.
+- [ForceEdit for FLUX.3 Klein](https://huggingface.co/ming0531/ForceEdit-flux-3-image-klein) and [ForceEdit for Fibo Edit Turbo](https://huggingface.co/ming0531/ForceEdit-Fibo-2.0-edit-turbo) target successive edits. Start at strength 1 with an image and the default steps (16 and 4 respectively). The original Diffusers files require conversion to native ComfyUI projection names and combined attention matrices. Studio recognizes the converted files as `flux/ForceEdit-flux-3-image-klein.safetensors` and `edit/ForceEdit-Fibo-2.0-edit-turbo.safetensors` under `loras/`.
 - [Fibo Dev Anime](https://huggingface.co/axiomofmind/Fibo-2.0-anime-lora) uses the ComfyUI file at strength 0.7. Example: `{"short_description":"A red sailboat on a quiet lake at twilight","style_medium":"fibo_seinen_style, detailed anime illustration"}`. Non-commercial under the linked Fibo terms; check BRIA’s terms before commercial use.
 - [Qwen Image 2.1 Camera Angles](https://huggingface.co/gribbliest/qwen-image-2.1-qma-camera-angles) uses regular Qwen, a reference image and a prompt such as `<qma> front-left quarter view low-angle shot close-up`. The author recommends strength 1, 30 steps and guidance 3.
+
+### ForceEdit sequences
+
+Selecting **ForceEdit** enables **Protect unchanged areas across edits** in Studio’s private engine. Open a result and choose **Edit this image** to continue. Each variation has its own reference. Changing the model or canvas size, or adding a PNG directly, starts a new sequence. A large change such as relighting the whole scene can reset the reference automatically.
+
+Uncheck protection to use the LoRA alone, including on a shared engine. Older saved setups retain their LoRA-only settings. **Also generate without this LoRA** gives a baseline with both the adapter and protection off.
+
+Studio uses the [ForceEdit fast preset](https://github.com/ming053l/ForceEdit/tree/1550ff24faa9a8536a7faddcaa7ea89b6e11117a/forceedit) with pixel passing. It blends the reference into the model input, estimates changed areas during the last two sampling steps and updates the reference after decoding. The mask is automatic and can miss subtle edits. Keep the `.safetensors` files next to their PNGs in each run folder: they contain image data used to resume or repeat a sequence after releasing GPU memory.
 
 ### Upscaling a result
 

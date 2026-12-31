@@ -2,6 +2,7 @@
 import json
 import math
 import secrets
+import shutil
 import threading
 import time
 from datetime import datetime
@@ -61,7 +62,7 @@ from PyQt6.QtWidgets import (
 )
 
 from image_catalog import Catalog
-from image_engine import MODELS, UPSCALER, Engine, Installation
+from image_engine import FORCEEDIT, MODELS, UPSCALER, Engine, Installation
 from installer import Background
 from look import icon
 
@@ -70,10 +71,8 @@ SIZES = {"Square": (1024, 1024), "Landscape": (1344, 768), "Portrait": (768, 134
 
 # Display name, instructions, recommended strength, requires a reference.
 ADAPTERS = {
-    "ForceEdit-flux-3-image-klein.safetensors": (
-        "ForceEdit", "For successive edits. Try 16 steps. Uses the LoRA only, without anchor blending.", 1., True),
-    "ForceEdit-Fibo-2.0-edit-turbo.safetensors": (
-        "ForceEdit", "For successive edits. Try 4 steps. Uses the LoRA only, without anchor blending.", 1., True),
+    **{name: ("ForceEdit", (f"Try {MODELS[key].steps} steps. Use “Edit this image” at the same size to carry "
+                            "protected details into the next edit."), 1., True) for key, name in FORCEEDIT.items()},
     "Fibo-2.0-Anime-LoRA-ComfyUI.safetensors": (
         "Anime", ("For illustration. Start the style_medium field of a JSON prompt with fibo_seinen_style. "
                   "Non-commercial use under the Fibo terms."), .7, False),
@@ -102,6 +101,7 @@ def result_settings(info, name):
     if name.endswith("-base"):
         settings.pop("lora", None)
         settings.pop("strength", None)
+        settings.pop("pab", None)
     return settings
 
 
@@ -318,6 +318,7 @@ class Images(QSplitter):
         self.active = False
         self.stream = None
         self.source = QImage()
+        self.anchor = None
         self.current = None
         self.pictures = {}
         self.store = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)) / "PolyStudio"
@@ -627,10 +628,16 @@ class Images(QSplitter):
                       textInteractionFlags=Qt.TextInteractionFlag.TextSelectableByMouse)
         compare = QCheckBox("Also generate without this LoRA using the same seed")
         compare.setChecked(settings.get("compare", False))
+        preserve = QCheckBox("Protect unchanged areas across edits")
+        preserve.setChecked(settings.get("pab", settings.get("lora") not in FORCEEDIT.values()))
+        preserve.setToolTip("ForceEdit Progressive Anchor Blending. Turn off to use just the LoRA.")
         apply = button("Apply", dialog.accept, "primary")
 
         def explain():
             name = lora.currentData()
+            force = bool(name and name == FORCEEDIT.get(key))
+            preserve.setVisible(force)
+            steps.setMinimum(2 if force and preserve.isChecked() else 1)
             guide.setVisible(cfg.value() <= 1)
             negative.setEnabled(cfg.value() > 1 or bool(negative.text()))
             strength.setEnabled(bool(name))
@@ -672,11 +679,13 @@ class Images(QSplitter):
         choices.setStretch(0, 1)
         layout.addLayout(choices)
         layout.addWidget(note)
+        layout.addWidget(preserve)
         layout.addWidget(compare)
         layout.addStretch()
         refresh()
         strength.setValue(settings.get("strength", 1.))
         lora.currentIndexChanged.connect(explain)
+        preserve.toggled.connect(explain)
         lora.activated.connect(lambda: strength.setValue(adapter(lora.currentData() or "")[2]))
         cfg.valueChanged.connect(explain)
         negative.textChanged.connect(explain)
@@ -686,6 +695,7 @@ class Images(QSplitter):
             cfg.setValue(model.cfg)
             negative.clear()
             lora.setCurrentIndex(0)
+            preserve.setChecked(True)
             compare.setChecked(False)
 
         apply.setDefault(True)
@@ -697,6 +707,8 @@ class Images(QSplitter):
                 values["negative"] = negative.text().strip()
             if lora.currentData():
                 values.update(lora=lora.currentData(), strength=strength.value(), compare=compare.isChecked())
+                if lora.currentData() == FORCEEDIT.get(key):
+                    values["pab"] = preserve.isChecked()
             self.tuning[key] = values
             self.refresh_models()
         dialog.deleteLater()
@@ -730,8 +742,13 @@ class Images(QSplitter):
         self.go.setText(f"Generate {count} images" if count > 1 else "Generate")
         valid = not self.seed.text() or (self.seed.text().isdecimal() and self.seed.hasAcceptableInput())
         ratio = .25 <= w / h <= 4
+        continuing = self.anchor and self.anchor[0] in self.selected() and self.tuning[self.anchor[0]].get("pab")
+        restart = continuing and self.source.size() != QSize(w, h)
+        missing_anchor = continuing and not restart and not self.anchor[1].is_file()
+        if missing_anchor:
+            blocked = "ForceEdit reference missing. Add the PNG again to start a new sequence."
         self.go.setEnabled(bool(n and text and valid and ratio and not blocked))
-        self.save.setEnabled(text and valid and ratio)
+        self.save.setEnabled(text and valid and ratio and not missing_anchor)
         self.message.setToolTip("")
         self.message.setText("Use a seed from 0 to 2147483647." if not valid else
                              "Choose a canvas between 1:4 and 4:1." if not ratio else
@@ -739,6 +756,7 @@ class Images(QSplitter):
                              "Browse & download an image model." if not available and not n else
                              "Choose at least one model." if not n else
                              blocked if blocked else
+                             "Changing size starts a new ForceEdit sequence." if restart else
                              "Large canvas. Rendering may need more GPU memory." if w * h > 1_600_000 else
                              "Includes matching images with and without LoRA." if count > n * self.runs.value() else
                              "Each run adds 1 to the seed, shared across models." if self.runs.value() > 1 else
@@ -827,6 +845,7 @@ class Images(QSplitter):
         self.preview.hide()
         self.pictures = {}
         self.source = image
+        self.anchor = None
         self.add.setText("Add image…" if clear else "Replace…")
         self.title.setText("Create an image" if clear else "Edit an image")
         self.prompt.setPlaceholderText("Describe the image you want…" if clear else "What should change? What should stay the same?")
@@ -888,11 +907,13 @@ class Images(QSplitter):
             self.tuning = defaults()
             for key, values in info.get("tuning", {}).items():
                 if key in MODELS:
-                    self.tuning[key] = {k: values[k] for k in ("negative", "lora", "strength", "compare") if k in values}
+                    self.tuning[key] = {k: values[k] for k in ("negative", "lora", "strength", "compare", "pab") if k in values}
                     self.tuning[key].update(steps=int(values["steps"]), cfg=float(values["cfg"]))
                     if values.get("lora"):
                         self.tuning[key]["strength"] = float(values.get("strength", 1.))
             self.attach(source, clear=not info["edit"])
+            if info.get("anchor") in FORCEEDIT:
+                self.anchor = (info["anchor"], path.parent / "input.safetensors")
             self.prompt.setPlainText(info["prompt"])
             self.seed.setText(str(info["seed"]))
             self.runs.setValue(info.get("runs", 1))
@@ -926,6 +947,10 @@ class Images(QSplitter):
             folder.mkdir(parents=True)
             if info["edit"] and not self.source.save(str(folder / "input.png")):
                 raise OSError("Couldn’t save the reference image.")
+            if (self.anchor and self.anchor[0] in info["models"] and self.tuning[self.anchor[0]].get("pab")
+                    and self.source.size() == QSize(*info["size"])):
+                info["anchor"] = self.anchor[0]
+                shutil.copyfile(self.anchor[1], folder / "input.safetensors")
             (folder / "run.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
         except OSError as error:
             QMessageBox.warning(self, "Save images", str(error))
@@ -940,6 +965,8 @@ class Images(QSplitter):
             title += f"  ·  Run {run or 1}"
         if name.endswith("-base"):
             title += "  ·  Base"
+        elif self.info.get("tuning", {}).get(key, {}).get("pab"):
+            title += "  ·  ForceEdit"
         elif self.info.get("tuning", {}).get(key, {}).get("lora"):
             title += "  ·  LoRA"
         return title
@@ -953,6 +980,8 @@ class Images(QSplitter):
         text = f"Seed {self.result_seed(name)}  ·  {settings['steps']} steps  ·  Guidance {settings['cfg']:g}"
         if settings.get("lora"):
             text += f"  ·  {adapter(settings['lora'])[0]} {settings['strength']:g}×"
+            if settings["lora"] in FORCEEDIT.values():
+                text += " with protection" if settings.get("pab") else " (LoRA only)"
         return text
 
     def add_result(self, name, result, image):
@@ -1176,7 +1205,10 @@ class Images(QSplitter):
             model = key.partition("-")[0]
             self.tuning = defaults()
             self.tuning[model] = result_settings(self.info, key)
+            anchor = self.pictures[key].with_suffix(".safetensors")
             self.attach(canvas.image)
+            if self.tuning[model].get("pab"):
+                self.anchor = (model, anchor)
             self.set_size(canvas.image.width(), canvas.image.height())
             self.seed.setText(str(self.result_seed(key)))
             self.runs.setValue(1)
@@ -1322,6 +1354,7 @@ class Images(QSplitter):
             self.progress_bar.setValue(data["value"])
         elif event["type"] == "executing":
             phase = {"model": "Loading model", "lora": "Applying LoRA", "clip": "Loading prompt encoder", "text": "Reading prompt",
+                     "anchor": "Preparing ForceEdit reference", "commit": "Updating ForceEdit reference",
                      "upscaler": "Loading Real-ESRGAN", "upscale": "Upscaling 4×",
                      "source": "Reading image", "condition": "Reading image", "sample": "Starting render",
                      "decode": "Decoding image", "save": "Saving image"}
@@ -1367,8 +1400,12 @@ class Images(QSplitter):
                 if not scaled.save(buffer, "PNG"):
                     raise OSError("Couldn’t prepare the input image.")
                 self.reference = self.engine.upload(bytes(buffer.data()))
-            return self.engine.render(key, self.info["prompt"], w, h, seed, self.reference, self.cancelled,
-                                      **result_settings(self.info, name))
+            settings = result_settings(self.info, name)
+            if settings.pop("pab", False):
+                settings["anchor_out"] = self.current / f"{name}.safetensors"
+                if self.info.get("anchor") == key:
+                    settings["anchor_in"] = self.current / "input.safetensors"
+            return self.engine.render(key, self.info["prompt"], w, h, seed, self.reference, self.cancelled, **settings)
 
         def done(result):
             if isinstance(result, RuntimeError) and (self.engine.shared or self.engine.process.poll() is None):

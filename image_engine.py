@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -47,6 +48,7 @@ MING = ("Comfy-Org/Ming-Image", "6d403d8d73dcad7de33d60c856ceeb1e6a90e591")
 QWEN_REPO = ("Comfy-Org/Qwen-Image-2.1", "aacf31a6d48e707f352ecba714cee0680da3479b")
 FLUX = ("mosche-brain/FLUX.3-image-klein-int8-convrot", "345c34613290d655ec25961f00f9bf92857e614d")
 UPSCALER = "RealESRGAN_x4plus.safetensors"
+FORCEEDIT = {"flux": "ForceEdit-flux-3-image-klein.safetensors", "edit": "ForceEdit-Fibo-2.0-edit-turbo.safetensors"}
 FILES = {
     MODELS["flux"].weights: (FLUX, 5827874779, "847d8933548afd93df4af2cac2498e70891bf28d9dae06d695f536992e168fe2"),
     MODELS["fibo"].weights: (FIBO, 8408562474, "063dd397395809fd22234c6bd32932cfcb22619f4d2282bdbf1dc58c406fe325"),
@@ -64,7 +66,7 @@ FILES = {
 
 
 def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cfg=None,
-             lora="", strength=1., negative=""):
+             lora="", strength=1., negative="", anchor_source="", anchor_target=""):
     model = MODELS[key]
     steps = model.steps if steps is None else steps
     cfg = model.cfg if cfg is None else cfg
@@ -120,7 +122,15 @@ def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cf
                 neg = ["condition", 1]
             latent = node("latent", "EmptyFlux2LatentImage", **dims, batch_size=1)
     sample = {"model": net, "positive": pos, "negative": neg, "latent_image": latent, "cfg": cfg}
-    if key == "turbo":
+    if anchor_target:
+        if not reference or lora != FORCEEDIT.get(key) or steps < 2:
+            raise ValueError("ForceEdit requires the matching adapter, a reference image and at least two steps.")
+        sample["positive"] = node("anchor", "StudioForceEdit", positive=pos, negative=neg, source=anchor_source)
+        sample["negative"] = ["anchor", 1]
+        sigmas = node("schedule", "BasicScheduler", model=net, steps=steps, scheduler="simple", denoise=1.)
+        result = node("sample", "SamplerCustom", **sample, add_noise=True, noise_seed=seed,
+                      sampler=["anchor", 2], sigmas=sigmas)
+    elif key == "turbo":
         sigmas = node("schedule", "ManualSigmas",
                       sigmas="1, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0")
         method = node("method", "KSamplerSelect", sampler_name="euler")
@@ -129,6 +139,8 @@ def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cf
         result = node("sample", "KSampler", **sample, steps=steps, seed=seed, sampler_name="euler",
                       scheduler="simple", denoise=1.)
     image = node("decode", "VAEDecode", samples=result, vae=vae)
+    if anchor_target:
+        image = node("commit", "StudioForceEditCommit", image=image, vae=vae, state=["anchor", 3], target=anchor_target)
     node("save", "PreviewImage", images=image)
     return graph
 
@@ -221,6 +233,10 @@ class Engine:
         self.temp = tempfile.TemporaryDirectory(prefix="polystudio-images-")
         self.root = Path(self.temp.name)
         (self.root / "input").mkdir()
+        nodes = self.root / "custom_nodes"
+        nodes.mkdir()
+        plugin = Path(__file__).with_name("image_forceedit.py")
+        shutil.copyfile(plugin, nodes / plugin.name)
         paths = self.root / "paths.yaml"
         paths.write_text(json.dumps({"studio": {"base_path": str(install.models), "is_default": True,
                                                    "diffusion_models": "diffusion_models", "text_encoders": "text_encoders",
@@ -231,7 +247,8 @@ class Engine:
         with (self.root / "engine.log").open("wb") as log:
             self.process = subprocess.Popen(
                 [install.python, install.comfy / "main.py", "--listen", "127.0.0.1", "--port", str(self.port),
-                 "--offline", "--disable-all-custom-nodes", "--disable-auto-launch", "--disable-metadata",
+                 "--offline", "--disable-all-custom-nodes", "--whitelist-custom-nodes", plugin.name,
+                 "--disable-auto-launch", "--disable-metadata",
                  "--base-directory", self.root, "--extra-model-paths-config", paths, "--reserve-vram", "1.0"],
                 cwd=install.comfy, env={**os.environ, "HF_HUB_OFFLINE": "1"}, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -252,10 +269,30 @@ class Engine:
         data = self.request("/upload/image", body, "multipart/form-data; boundary=" + boundary)
         return data["name"] + " [temp]"
 
-    def render(self, key, prompt, width, height, seed, reference, cancelled, **settings):
+    def render(self, key, prompt, width, height, seed, reference, cancelled, *,
+               anchor_in=None, anchor_out=None, **settings):
         self.check()
+        if anchor_out:
+            if self.shared:
+                raise RuntimeError("ForceEdit needs Studio’s private engine. Disable sharing in Image setup.")
+            settings["anchor_target"] = uuid.uuid4().hex
+            if anchor_in:
+                settings["anchor_source"] = uuid.uuid4().hex
         graph = workflow(key, prompt, width, height, seed, reference, **settings)
-        return self.execute(graph, cancelled)
+        if not anchor_out:
+            return self.execute(graph, cancelled)
+        output = self.root / (settings["anchor_target"] + ".safetensors")
+        source = self.root / (settings["anchor_source"] + ".safetensors") if anchor_in else None
+        try:
+            if source:
+                shutil.copyfile(anchor_in, source)
+            result = self.execute(graph, cancelled)
+            shutil.copyfile(output, anchor_out)
+            return result
+        finally:
+            output.unlink(missing_ok=True)
+            if source:
+                source.unlink(missing_ok=True)
 
     def upscale(self, png, cancelled):
         self.check()
