@@ -82,6 +82,26 @@ def cli(exe, *args):
     return [str(exe), *args]
 
 
+def catalog(exe):
+    """Use Terminal's own install discovery, hardware check and model table."""
+    root = Path(exe).resolve().parent.parent
+    python = root / ("python/python.exe" if os.name == "nt" else "python/bin/python3")
+    if not (root / "tools/strata_mcp.py").is_file() or not python.is_file():
+        raise ValueError("Choose a full Strata Terminal installation under Runtimes.")
+    script = """\
+import json
+from strata_cli.launch.catalog import Catalog
+c = Catalog()
+print(json.dumps(dict(c.mcp.Tools(c.strata).strata_models(), data_dir=str(c.data_dir()))))
+"""
+    result = subprocess.run([str(python), "-E", "-s", "-X", "utf8", "-c", script], cwd=root,
+                            capture_output=True, encoding="utf-8", timeout=120,
+                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "Terminal could not read the model list.")
+    return json.loads(result.stdout)
+
+
 def version(exe):
     try:
         text = subprocess.run(cli(exe, "--version"), capture_output=True, encoding="utf-8", errors="replace", timeout=12,
@@ -153,16 +173,28 @@ def configs():
     return profiles.configs(profiles_dir(), "base", NAME, executable(), 8082, "preset")
 
 
-def register(path, launch=None):
-    if Path(path).suffix.lower() not in (".gguf", ".strata"):
+def register(path, launch=None, *, build=None):
+    if not build and Path(path).suffix.lower() not in (".gguf", ".strata"):
         raise ValueError("Choose a GGUF or Strata model.")
 
     def config(model, alias):
         c = dict(runtime=NAME, exe=executable(), preset="polystudio-" + alias[-10:],
                  args=["--model", model, "--context", "8192"], port=8082)
-        plan(c, launch)
+        if build:
+            c["catalog"] = build
+        else:
+            plan(c, launch)
         return c
     return profiles.register(path, profiles_dir(), "base", configs(), config)
+
+
+def installed_model(path):
+    if not path:
+        raise ValueError("Strata did not report a model configuration. Check Activity.")
+    cfg = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not (model := model_path(cfg)):
+        raise ValueError("The Strata configuration does not identify a model file.")
+    return Path(path).parent / (cfg.get("cwd") or "") / model
 
 
 def settings(c):
@@ -200,11 +232,18 @@ def command(c):
     model = model_path(c)
     flags = by_flag(c["args"])
     cmd = [c["exe"], "launch", "--no-tui", "--output", "json", "--access", "local", "--no-api-key",
-           "--save-preset", c["preset"], "--port", str(c["port"]), "--tune", "skip", "--model-path", model]
-    # Terminal 0.1.85 needs an explicit size to recognise Unsloth's two-shard Qwen4.
-    qwen = re.fullmatch(r"Qwen4-35B-A3B-(UD-(?:IQ4_XS|IQ3_XXS|Q4_K_XL))-00001-of-00002\.gguf", Path(model).name, re.I)
-    if qwen:
-        cmd.extend(["--family", "qwen4-35b-a3b", "--model", qwen[1]])
+           "--save-preset", c["preset"], "--port", str(c["port"]), "--tune", "skip"]
+    if build := c.get("catalog"):
+        # Prepared models need Terminal's official build rules and companion files.
+        if installed_model(build["config"]) != Path(model):
+            raise ValueError("Strata’s installation changed. Add this build again from Download models.")
+        cmd.extend(["--family", build["family"], "--model", build["model"]])
+    else:
+        cmd.extend(["--model-path", model])
+        # Terminal 0.1.85 needs an explicit size to recognise Unsloth's two-shard Qwen4.
+        qwen = re.fullmatch(r"Qwen4-35B-A3B-(UD-(?:IQ4_XS|IQ3_XXS|Q4_K_XL))-00001-of-00002\.gguf", Path(model).name, re.I)
+        if qwen:
+            cmd.extend(["--family", "qwen4-35b-a3b", "--model", qwen[1]])
     for key, default in (("--context", "8192"), ("--parallel", "1"), ("--vision", "off"), ("--drafting", "auto")):
         cmd.extend([key, flags.get(key, [default])[-1]])
     return cmd
@@ -307,7 +346,10 @@ def plan(c, launch=None):
     if launch and launch.cancelled:
         raise InterruptedError
     settings = info["settings"]
-    if (settings.get("model_path") != model_path(c) or settings.get("port") != c["port"]
+    build = c.get("catalog")
+    matches = (not settings.get("model_path") and all(settings.get(k) == build[k] for k in ("family", "model"))
+               if build else settings.get("model_path") == model_path(c))
+    if (not matches or settings.get("port") != c["port"]
             or settings.get("access") != "local" or info.get("profile") != "launch-" + c["preset"]):
         raise ValueError("Strata selected a different model or server configuration. Launch cancelled.")
     download = info["download"]

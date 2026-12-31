@@ -2451,6 +2451,9 @@ class Manager(QWidget):
                     return
                 p, c = self.selected()
         if runtime(c) is strata:
+            if self.discover.installing_strata():
+                QMessageBox.information(self, "Strata", "Wait for Strata setup to finish before starting the server.")
+                return False
             self.launching = strata.Launch()
             self.update_buttons()
             self.server_log.setPlainText("Checking the model and downloads with Strata Terminal…")

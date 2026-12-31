@@ -26,7 +26,9 @@ New llama.cpp configurations use `127.0.0.1:8081` by default. For vision models,
 
 ### Download models
 
-The download page lists featured GGUF models first, then Hugging Face search results. When PolyStrata is installed, the optional PolyStrata catalog follows. No model is preselected. Select a runtime and click its download button.
+Click a heading to collapse or expand a section. Studio remembers which sections you closed. Searching opens matching sections temporarily. Clear the search to restore your layout.
+
+The **Strata catalog** comes from the installed Strata Terminal and includes native packs. Choose a size and click **Download with Strata**. Terminal installs the model and its companion files in its own data folder by default. It may also download an engine. Studio adds the build to **My models** without starting it. Stop any running Strata server before installing another build.
 
 Studio hides Strata for known unsupported model types. An upload can still contain variants that Strata cannot run. Studio checks the exact files with Strata before adding a configuration. If the check fails, you can reuse the files with another runtime. **Fit** estimates memory use only.
 
@@ -39,7 +41,7 @@ The **PolyStrata catalog** lists that runtime’s setup options. Select its reco
 - **The repository README** flows below the options on the same scrolling page. The repository link opens the original page, including its images.
 - **Import model** adds a local `.gguf` or `.strata` file.
 
-Downloads run side by side. Start another model while one is downloading. Each has its own progress row and Stop button at the bottom of the page (two rows show at a time, more scroll). While downloads run you can still start or stop models and change settings. Updates, engine switches, picture setup and benchmarks wait for them to finish. Stopping a download is safe. Starting it again continues where it stopped.
+Downloads run side by side. Strata installs one catalog build at a time, and starting its server waits for setup to finish. Each download has its own progress row and Stop button at the bottom of the page (two rows show at a time, more scroll). Updates, engine switches, picture setup and benchmarks wait for downloads to finish. Stopping a download is safe. Starting it again continues where it stopped.
 
 ### Hugging Face uploads
 

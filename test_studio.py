@@ -1575,6 +1575,71 @@ class StudioTest(unittest.TestCase):
         d.search.clear()
         self.assertTrue(items.item(1).isHidden())
 
+    @mock.patch.object(M.strata, "executable", return_value="/test/bin/strata")
+    def test_strata_catalog_is_independent_of_polystrata_and_search(self, exe):
+        d = self.w.discover
+        self.addCleanup(d.settings.remove, "collapsedDownloads")
+        d.background.run = lambda fn, then: None
+        size = dict(model="Q4", download_gb=11, installed=False, on_this_pc="fits")
+        family = dict(family="swift", title="Swift", experimental=False, sizes=[size])
+        d.loaded({"families": [family]}, False)
+        d.show_family("swift", "Q4")
+        poly = d.selected()
+        d.strata_exe = exe.return_value
+        cat = dict(families=[dict(family, sizes=[size, dict(size, model="Q8", download_gb=22)])],
+                   data_dir=str(SANDBOX), recommendation=dict(family="swift", model="Q8", why="Good fit"))
+        d.strata_loaded(None, cat)
+        self.assertEqual(d.selected(), poly)
+        d.families.setCurrentRow(d.hub_end + 1)
+        self.assertEqual(d.selected()["model"], "Q8")
+        self.assertEqual(d.sizes.currentItem().text(4), "Strata")
+        self.assertFalse(d.why_btn.isHidden())
+        self.assertIn("Strata recommends", d.why_btn.text())
+        self.assertTrue(d.opts.isHidden())
+        d.sizes.setCurrentItem(d.sizes.topLevelItem(0))
+        self.assertNotEqual(d.key_of(d.selected()), d.key_of(poly))
+        d.loaded(OSError("offline"), False)
+        self.assertEqual(d.download.text(), "Download with Strata")
+        with mock.patch.object(d, "start_run") as start:
+            d.download.click()
+            run = mock.Mock()
+            start.call_args.args[2](run)
+            run.install_strata.assert_called_once_with(exe.return_value, "swift", "Q4", SANDBOX)
+        d.families.itemWidget(d.families.item(d.hub_end)).click()
+        d.strata_loaded(None, cat)
+        self.assertTrue(d.families.item(d.hub_end + 1).isHidden())
+        d.search.setText("Q8")
+        d.search_timer.stop()
+        self.assertFalse(d.families.item(d.hub_end + 1).isHidden())
+
+    def test_strata_installer_registers_the_official_build_and_checks_its_plan(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(M.strata, "profiles_dir", return_value=Path(tmp)):
+            model, config = Path(tmp) / "Mini.strata", Path(tmp) / "run.json"
+            model.touch()
+            config.write_text(json.dumps({"args": ["--native", str(model)]}))
+            run = I.SetupRun(self.w.setup_log)
+            with mock.patch.object(I, "start_group") as start:
+                run.install_strata("strata", "inkling-2-mini", "SQ-10", Path(tmp))
+                args = start.call_args.args[2]
+                self.assertEqual(args[:2], ["install", "--"])
+                self.assertIn("--no-start", args)
+                self.assertEqual(args[args.index("--data-dir") + 1], tmp)
+            run.handle({"event": "done", "run_config": str(config)})
+            run.ended(0, None)
+            path, c = M.strata.configs()[0]
+            self.assertEqual(path, run.config)
+            self.assertEqual(M.model_path(c), str(model))
+            cmd = M.strata.command(c)
+            self.assertEqual(cmd[cmd.index("--model") + 1], "SQ-10")
+            self.assertNotIn("--model-path", cmd)
+            plan = dict(settings=dict(family="inkling-2-mini", model="SQ-10", access="local", port=8082),
+                        profile="launch-" + c["preset"], download={})
+            with mock.patch.object(M.strata, "run", return_value={"plan": plan}):
+                self.assertFalse(M.strata.plan(c))
+                plan["settings"]["model"] = "SQ-20"
+                with self.assertRaisesRegex(ValueError, "different model"):
+                    M.strata.plan(c)
+
     def test_catalog_does_not_replace_a_hugging_face_selection_or_hide_its_repo(self):
         d = self.w.discover
         d.background.run = lambda fn, then: None

@@ -720,6 +720,7 @@ class SetupRun(QWidget):
     def __init__(self, log, name=""):
         super().__init__()
         self.log, self.proc, self.last, self.fetching, self.stopping = log, None, None, False, False
+        self.strata_build = self.config = None
         self.name = name
         self.background = Background()
         self.progress.connect(self.handle)
@@ -804,6 +805,14 @@ class SetupRun(QWidget):
         self.begin("Starting setup…", f"$ ./setup.sh {' '.join(args)}")
         start_setup(self.proc, root, *args, "--output", "jsonl", env=env)
 
+    def install_strata(self, exe, family, model, folder):
+        self.strata_build = dict(family=family, model=model)
+        program, *args = strata.cli(exe, "install", "--", "--yes", "--no-start", "--output", "jsonl",
+                                    "--family", family, "--model", model, "--data-dir", str(folder),
+                                    "--vision", "no", "--context", "8192")
+        self.begin("Starting Strata setup…", f"Installing {family} {model} with Strata in {folder}")
+        start_group(self.proc, program, args)
+
     def update_strata(self, exe, report):
         program, *args = strata.update_args(exe, report)
         self.begin("Updating Strata…", "Updating Strata from its signed release feed")
@@ -883,6 +892,14 @@ class SetupRun(QWidget):
         if self.proc:
             self.events()
         self.proc = None
+        if self.strata_build and self.stopping:
+            code = 1
+        if self.strata_build and code == 0:
+            try:
+                self.config = strata.register(strata.installed_model(self.config), build=dict(self.strata_build, config=self.config))
+            except Exception as exc:
+                code = 1
+                self.result = {"message": f"Couldn’t add the Strata model. {exc}"}
         self.bar.setRange(0, 1000)
         e = self.result or {}
         if code == 0:
@@ -895,7 +912,7 @@ class SetupRun(QWidget):
             self.detail.setText(e.get("message", f"Exit code {code}. See Activity for details.")
                                 + (f"\n{e['hint']}" if e.get("hint") else ""))
         self.stop_btn.setVisible(code != 0)
-        self.finished.emit(code, getattr(self, "config", None) if code == 0 else None)
+        self.finished.emit(code, self.config if code == 0 else None)
 
 
 class Welcome(QDialog):
@@ -1113,6 +1130,8 @@ class Discover(QWidget):
     def __init__(self, host):
         super().__init__()
         self.host, self.cat, self.community, self.target = host, None, None, None
+        self.strata_cat, self.strata_count, self.strata_exe = {}, 0, ""
+        self.strata_request = None
         self.ps_installed = is_install(host.root())
         self.reading = self.reread = False
         self.chosen_runtime = None
@@ -1138,7 +1157,7 @@ class Discover(QWidget):
         self.rec_why.hide()
         self.why_btn = QPushButton("Why PolyStrata recommends this size", objectName="linkbtn", checkable=True)
         self.why_btn.toggled.connect(self.rec_why.setVisible)
-        self.search = QLineEdit(placeholderText="Search GGUF models", clearButtonEnabled=True,
+        self.search = QLineEdit(placeholderText="Search models", clearButtonEnabled=True,
                                 toolTip="Search all models by name or enter a Hugging Face repository")
         self.search.addAction(icon("search", GREY), QLineEdit.ActionPosition.LeadingPosition)
         self.search_timer = QTimer(self, singleShot=True, interval=400)
@@ -1283,6 +1302,9 @@ class Discover(QWidget):
     def running(self):
         return any(run.running() for run in self.runs.values())
 
+    def installing_strata(self):
+        return any(run.strata_build and run.running() for run in self.runs.values())
+
     def busy_with(self, key):
         run = self.runs.get(key)
         return bool(run and run.running())
@@ -1292,7 +1314,9 @@ class Discover(QWidget):
         """What a download row stands for: one size of a family, or one GGUF variant."""
         if not s:
             return None
-        return ("variant", s["repo"], s["variant"]) if "variant" in s else ("setup", s["family"], s["model"])
+        if "variant" in s:
+            return "variant", s["repo"], s["variant"]
+        return s.get("runtime", "setup"), s["family"], s["model"]
 
     def start_run(self, key, name, begin):
         """Adds a download row and lets begin(run) start it. Only one run per size or file."""
@@ -1353,6 +1377,14 @@ class Discover(QWidget):
     def load(self, refresh=False):
         """Reads the catalog in the background (setup's tables and the machine check) and fills the page; the uncensored
         list comes from Hugging Face the same way."""
+        exe = strata.executable()
+        if exe != self.strata_exe or (exe and (refresh or not self.strata_cat and not self.strata_request)):
+            self.strata_exe = exe
+            self.strata_request = request = object()
+            if exe:
+                self.background.run(lambda: strata.catalog(exe), lambda r: self.strata_loaded(request, r))
+            else:
+                self.strata_loaded(request, {})
         menu = self.reuse.menu()
         menu.clear()
         for path in self.host.shared_models() if self.ps_installed else ():
@@ -1375,6 +1407,28 @@ class Discover(QWidget):
         root, files = self.host.root(), self.host.installed_files()
         self.background.run(lambda: catalog(root, files), lambda r: self.loaded(r, retry))
 
+    def strata_loaded(self, request, result):
+        if request is not self.strata_request:
+            return
+        self.strata_request = None
+        previous = self.selected()
+        if self.hub_end <= self.families.currentRow() < self.hub_end + self.strata_count:
+            self.families.setCurrentRow(-1)
+        for _ in range(self.strata_count):
+            self.families.takeItem(self.hub_end)
+        self.strata_cat = {} if isinstance(result, Exception) else result
+        self.strata_count = 0
+        if isinstance(result, Exception):
+            item = QListWidgetItem("Strata catalog unavailable")
+            item.setToolTip(str(result))
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.add_entry(item, "strata")
+        elif self.strata_cat.get("families"):
+            self.fill_catalog(self.strata_cat, "strata")
+        self.filter_list()
+        if previous and previous.get("runtime") == "strata" and "family" in previous:
+            self.show_family(previous["family"], previous["model"], "strata")
+
     def loaded(self, result, retry):
         previous = self.selected()
         self.reading = False
@@ -1387,12 +1441,10 @@ class Discover(QWidget):
             self.error.setToolTip(str(result))
         self.error.setVisible(failed)
         self.cat = {} if failed else result
-        rec = (self.cat or {}).get("recommendation") or {}
         pc = self.cat.get("this_pc") or {}
         cards = self.cat.get("cards") or [f"{g['name']} {g['vram_gb']:.0f} GB" for g in pc.get("gpus", [])]
         self.pc.setText(" · ".join([*cards, f"{ram_gb():.0f} GB RAM"]))
-        rank = lambda f: (f["family"] != rec.get("family"), f["experimental"], not any(s["on_this_pc"] == "fits" for s in f["sizes"]))
-        self.fams = {f["family"]: f for f in sorted(self.cat.get("families", []), key=rank)}
+        self.fams = {f["family"]: f for f in self.cat.get("families", [])}
         context = self.context.currentData()
         self.context.clear()
         self.context.addItem("Automatic", None)
@@ -1414,25 +1466,30 @@ class Discover(QWidget):
             self.show_family(previous["family"], previous["model"])
 
     def fill_list(self):
-        rec = (self.cat or {}).get("recommendation") or {}
-        # Updating the optional catalog must not interrupt a Hugging Face search or selection.
-        if self.families.currentRow() >= self.hub_end:
+        # Refresh only PolyStrata and its community uploads.
+        start = self.hub_end + self.strata_count
+        if self.families.currentRow() >= start:
             self.families.setCurrentRow(-1)
-        while self.families.count() > self.hub_end:
+        while self.families.count() > start:
             self.families.takeItem(self.families.count() - 1)
         if self.fams:
-            self.header("POLYSTRATA CATALOG")
-            for f in self.fams.values():
-                chips = [(t, c) for t, c, on in (("Recommended", ACCENT, f["family"] == rec.get("family")),
-                                                 ("Installed", GREEN, any(s["installed"] for s in f["sizes"])),
-                                                 ("Experimental", AMBER, f["experimental"])) if on]
-                n = len(f["sizes"])
-                sub = " · ".join(x for x in ((f.get("repo") or "").split("/")[0], f"{n} size{'s' * (n != 1)}",
-                                             "reads pictures" if f.get("images") else "") if x)
-                self.entry(f["title"], sub, chips, ("family", f))
+            self.fill_catalog(self.cat, "family")
             self.header("UNCENSORED · COMMUNITY UPLOADS")
             self.fill_community()
         self.filter_list()
+
+    def fill_catalog(self, cat, kind):
+        rec = cat.get("recommendation") or {}
+        self.header("STRATA CATALOG" if kind == "strata" else "POLYSTRATA CATALOG", kind)
+        rank = lambda f: (f["family"] != rec.get("family"), f["experimental"], not any(s["on_this_pc"] == "fits" for s in f["sizes"]))
+        for f in sorted(cat["families"], key=rank):
+            chips = [(t, c) for t, c, on in (("Recommended", ACCENT, f["family"] == rec.get("family")),
+                                             ("Installed", GREEN, any(s["installed"] for s in f["sizes"])),
+                                             ("Experimental", AMBER, f["experimental"])) if on]
+            n = len(f["sizes"])
+            sub = " · ".join(x for x in ((f.get("repo") or "").split("/")[0], f"{n} size{'s' * (n != 1)}",
+                                         "reads pictures" if f.get("images") else "") if x)
+            self.entry(f["title"], sub, chips, (kind, f))
 
     def fill_community(self):
         if isinstance(self.community, dict) and self.community:
@@ -1478,7 +1535,7 @@ class Discover(QWidget):
             if isinstance(result, Exception):
                 self.search_status.setText(f"Couldn’t search Hugging Face. {result}")
                 return
-            self.header("HUGGING FACE RESULTS", hub=True)
+            self.header("HUGGING FACE RESULTS", "hub")
             known = (self.cat or {}).get("architectures")
             for m in result:
                 owner, name = m["id"].split("/")
@@ -1517,17 +1574,18 @@ class Discover(QWidget):
                 hide = model["id"] in seen
             else:
                 text = " ".join([item.text(), item.data(ModelList.SUB) or "", model.get("about") or "",
+                                 *(s["model"] for s in model.get("sizes", [])),
                                  model.get("by") or "", model.get("repo") or model.get("id") or ""]).lower()
                 hide = not all(w in text for w in words) or (kind == "hub" and model["id"] in seen)
             item.setHidden(hide or folded)
             if not hide:
                 matched = True
-                if kind != "family":
+                if kind in ("community", "hub"):
                     seen.add(model["id"])
                 if header:
                     header.setHidden(False)
         if self.families.row(self.search_status) + 1 < self.hub_end:
-            self.search_status.setText(f'No GGUF models match "{self.search.text().strip()}".')
+            self.search_status.setText(f'No models match "{self.search.text().strip()}".')
             self.search_status.setHidden(matched)
         current = self.families.currentItem()
         if current and current.isHidden():
@@ -1542,11 +1600,11 @@ class Discover(QWidget):
             self.prompt.setText("Select a model to see sizes and runtimes." if matched else
                                 "Search for GGUF models on Hugging Face.")
 
-    def header(self, text, hub=False):
+    def header(self, text, kind=None):
         item = QListWidgetItem(text)
         item.setData(ModelList.SECTION, True)
         item.setFlags(Qt.ItemFlag.NoItemFlags)
-        self.add_entry(item, hub)
+        self.add_entry(item, kind)
         button = QPushButton(text, objectName="family", checkable=True, focusPolicy=Qt.FocusPolicy.TabFocus,
                              cursor=Qt.CursorShape.PointingHandCursor)
         self.families.setItemWidget(item, button)
@@ -1563,10 +1621,13 @@ class Discover(QWidget):
 
         button.clicked.connect(toggle)
 
-    def add_entry(self, item, hub):
-        if hub:
+    def add_entry(self, item, kind):
+        if kind == "hub":
             self.families.insertItem(self.hub_end, item)
             self.hub_end += 1
+        elif kind == "strata":
+            self.families.insertItem(self.hub_end + self.strata_count, item)
+            self.strata_count += 1
         else:
             self.families.addItem(item)
 
@@ -1575,7 +1636,7 @@ class Discover(QWidget):
         item.setData(ModelList.SUB, sub)
         item.setData(ModelList.CHIPS, chips)
         item.setData(Qt.ItemDataRole.UserRole, data)
-        self.add_entry(item, data[0] == "hub" and not data[1].get("featured"))
+        self.add_entry(item, None if data[1].get("featured") else data[0])
 
     def found(self, result):
         self.community = result if isinstance(result, dict) else str(result)
@@ -1586,11 +1647,11 @@ class Discover(QWidget):
         self.fill_community()
         self.filter_list()
 
-    def show_family(self, family, model=None):
+    def show_family(self, family, model=None, kind="family"):
         for i in range(self.families.count()):
             item = self.families.item(i)
             d = item.data(Qt.ItemDataRole.UserRole)
-            if item.isHidden() or not d or d[0] != "family" or d[1]["family"] != family:
+            if item.isHidden() or not d or d[0] != kind or d[1]["family"] != family:
                 continue
             if any(s["model"] == model for s in d[1]["sizes"]):
                 self.families.setCurrentItem(item)
@@ -1637,8 +1698,10 @@ class Discover(QWidget):
             self.download.setEnabled(False)
             return
         kind, entry = d
-        self.family = f = self.fams.get(entry.get("family"), {"sizes": []})
-        self.upload = kind != "family"
+        self.upload = kind in ("hub", "community")
+        self.family = f = self.fams.get(entry.get("family"), {"sizes": []}) if self.upload else entry
+        self.readme.setVisible(kind != "strata")
+        self.readme_label.setVisible(kind != "strata")
         self.hub = kind == "hub"
         self.upload_arch = entry.get("arch")
         self.unsupported = entry.get("unsupported", False) or entry.get("featured", False)
@@ -1655,15 +1718,18 @@ class Discover(QWidget):
             self.title.setText(f["title"])
             self.about.setText(" · ".join(x for x in (f.get("by"), f.get("about"),
                                                        "experimental" if f["experimental"] else "") if x))
-            repos = list(dict.fromkeys(s["repo"] for s in f["sizes"] if s.get("repo")))
+            repos = [] if kind == "strata" else list(dict.fromkeys(s["repo"] for s in f["sizes"] if s.get("repo")))
         self.info = dict.fromkeys(repos)
-        rec = (self.cat or {}).get("recommendation") or {}
+        rec = (self.strata_cat if kind == "strata" else self.cat or {}).get("recommendation") or {}
         best = None
         if not self.upload:
             preferred = next((s for s in f["sizes"] if s.get("on_this_pc") == "fits"), None)
             for s in sorted(f["sizes"], key=lambda s: s["download_gb"]):
                 recommended = (f["family"], s["model"]) == (rec.get("family"), rec.get("model"))
-                row = self.add_option({"family": f["family"], **s}, "Installed" if s["installed"] else
+                option = {"family": f["family"], **s}
+                if kind == "strata":
+                    option["runtime"] = "strata"
+                row = self.add_option(option, "Installed" if s["installed"] else
                                       "Recommended" if recommended else "")
                 if recommended or (best is None and s is preferred):
                     best = row
@@ -1679,11 +1745,12 @@ class Discover(QWidget):
     def add_option(self, s, status):
         fit, ram = s.get("on_this_pc") or "?", s.get("ram_needed_gb")
         custom = "variant" in s
+        source = s["repo"].split("/")[0] if custom else "Strata" if s.get("runtime") == "strata" else "PolyStrata"
         row = QTreeWidgetItem([s["model"], f"{s['download_gb']:.1f} GB", ("~" if custom else "") + f"{ram} GB" if ram else "",
-                               fit, s["repo"].split("/")[0] if custom else "PolyStrata", status])
+                               fit, source, status])
         row.setForeground(3, QBrush(QColor(FIT_COLOUR.get(fit, AMBER))))
         row.setToolTip(0, s.get("variant") or s.get("filename") or s["model"])
-        row.setToolTip(4, s.get("repo") or "PolyStrata setup")
+        row.setToolTip(4, s.get("repo") or f"{source} setup")
         row.setData(0, Qt.ItemDataRole.UserRole, s)
         self.sizes.addTopLevelItem(row)
         return row
@@ -1808,7 +1875,8 @@ class Discover(QWidget):
     def size_changed(self, item, _prev=None):
         s = item.data(0, Qt.ItemDataRole.UserRole) if item else {}
         custom = "variant" in s
-        self.opts.setVisible(bool(s))
+        base = not custom and s.get("runtime") == "strata"
+        self.opts.setVisible(bool(s) and not base)
         for w in (self.context_label, self.context, self.vision_label, self.vision):
             w.setVisible(bool(s) and not custom)
         for w in (self.runtime_label, self.runtime):
@@ -1831,12 +1899,13 @@ class Discover(QWidget):
             self.runtime.setCurrentIndex(self.runtime.findData(runtime))
             self.runtime.blockSignals(False)
         else:
-            runtime = "polystrata"
+            runtime = "strata" if base else "polystrata"
         standalone = runtime != "polystrata"
-        rec = (self.cat or {}).get("recommendation") or {}
+        rec = (self.strata_cat if base else self.cat or {}).get("recommendation") or {}
         show_why = (not custom and s and s.get("family") == rec.get("family") and s["model"] == rec.get("model"))
         why = " ".join(t.strip().rstrip(".") + "." for t in [rec.get("why", ""), *rec.get("notes", [])] if t.strip())
         self.rec_why.setText(why)
+        self.why_btn.setText("Why Strata recommends this size" if base else "Why PolyStrata recommends this size")
         self.why_btn.setVisible(bool(show_why and why))
         if not show_why or not why:
             self.why_btn.setChecked(False)
@@ -1847,7 +1916,9 @@ class Discover(QWidget):
         label = STANDALONE[runtime].NAME if standalone else "PolyStrata"
         self.selection.setText(f"{s['model']}  ·  {s['download_gb']:.1f} GB  ·  {label}" if s else "")
         prefix = "Custom GGUF · Compatibility unverified · " if custom and not self.hub else ""
-        if standalone:
+        if base:
+            self.size_about.setText(html.escape(s.get("about") or ""))
+        elif standalone:
             ram = s.get("ram_needed_gb")
             note = html.escape(s.get("about") or "")
             if ram:
@@ -1932,10 +2003,16 @@ class Discover(QWidget):
         self.background.run(lambda: subprocess.run(cmd, capture_output=True, text=True, timeout=180, **NO_WINDOW),
                             done)
 
+    def destination(self, s):
+        if s and "family" in s and s.get("runtime") == "strata":
+            return self.target or Path(self.strata_cat["data_dir"])
+        return self.target or data_dir(self.host.root())
+
     def update_where(self):
-        d = self.target or data_dir(self.host.root())
         s = self.selected()
-        need = (s.get("remaining_gb", s["download_gb"]) + 8) if s else 0
+        d = self.destination(s)
+        base = bool(s) and "family" in s and s.get("runtime") == "strata"
+        need = (s.get("remaining_gb", s["download_gb"]) + 8) if s and not (base and s["installed"]) else 0
         free = free_gb(d)
         short = s and free < need
         shown = str(d).replace(str(Path.home()), "~", 1)
@@ -1945,9 +2022,13 @@ class Discover(QWidget):
         custom = bool(s) and "variant" in s
         standalone = custom and s.get("runtime") in STANDALONE
         allowed = not custom or standalone or (self.ps_installed and not self.unsupported and not s.get("check_required"))
+        if base:
+            allowed = self.host.strata_available(None) and self.strata_exe == strata.executable()
         self.download.setEnabled(bool(s) and allowed and not short and not downloading)
         if not s:
             self.download.setText("Download")
+        elif base and not allowed:
+            self.download.setText("Strata unavailable")
         elif self.unsupported and not standalone:
             self.download.setText("Unsupported by PolyStrata")
         elif downloading:
@@ -1955,7 +2036,7 @@ class Discover(QWidget):
         elif s.get("runtime") == "llama.cpp" and not llamacpp.executable():
             self.download.setText("Set up llama.cpp")
         else:
-            name = self.runtime.currentText() if custom else "PolyStrata"
+            name = self.runtime.currentText() if custom else "Strata" if base else "PolyStrata"
             self.download.setText(("Add with " if s.get("installed") else "Download with ") + name)
 
     def variant_folder(self, s):
@@ -1992,6 +2073,22 @@ class Discover(QWidget):
             return
         if s.get("variant"):
             return self.install_community(s)
+        if s.get("runtime") == "strata":
+            exe = strata.executable()
+            if not self.host.strata_available(None) or exe != self.strata_exe:
+                return
+            if self.host.busy() or self.installing_strata():
+                return QMessageBox.information(self, "Strata", "Wait for the current task to finish before starting Strata setup.")
+            if self.host.srv.get("source") and self.host.srv.get("runtime") == strata.NAME:
+                return QMessageBox.information(self, "Strata", "Stop the Strata server before installing another build.")
+            name = f"{self.family['title']} · {s['model']}"
+            folder = self.destination(s)
+            if QMessageBox.question(self, "PolyStudio", f"Set up {name} with Strata in {folder}?\n"
+                                    f"Model size: {s['download_gb']:.1f} GB. Strata may also download an engine and companion files."
+                                    ) == QMessageBox.StandardButton.Yes:
+                self.start_run(self.key_of(s), f"{name} · Strata",
+                               lambda run: run.install_strata(exe, s["family"], s["model"], folder))
+            return
         if not self.host.before_setup(f"Download {s['family']} {s['model']} for PolyStrata "
                                       f"({s['download_gb']:.0f} GB)?"):
             return
