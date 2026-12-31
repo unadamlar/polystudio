@@ -160,6 +160,16 @@ The header tracks the current image and total count. With Qt WebSockets, Studio 
 
 The system Pictures folder contains `PolyStudio/` with a directory per batch or saved setup. Each contains `run.json` (including your prompt and settings), `input.png` for edits and a PNG per completed image. Cancellation keeps finished images. To remove an entry, move its directory out of `PolyStudio/` and reopen **Images**. Treat generation files as private: shared engines may also embed prompts in PNG metadata.
 
+### Image adapters
+
+Open **steps · LoRA…** beside the model. A LoRA modifies the model’s style or editing behavior. Choose one adapter per model, set its strength, then click **Apply**. **Also generate without this LoRA** adds one base image per variation, keeping the seed, prompt and settings the same. Click either result for a direct comparison. The top-left selector also lets you compare with the original or another model. A negative prompt describes what to avoid and requires guidance above 1.
+
+**Open LoRA folder** opens `loras/<model key>` under your image models folder. Put a compatible model-only ComfyUI `.safetensors` adapter there and click **Refresh**. Studio lists files by folder; it cannot tell whether an arbitrary file has the correct weights. Check the exact model and version. A missing adapter blocks regeneration until you restore it or choose **Off**. Weights are separate from Studio.
+
+- [ForceEdit for FLUX.3 Klein](https://huggingface.co/ming0531/ForceEdit-flux-3-image-klein) and [ForceEdit for Fibo Edit Turbo](https://huggingface.co/ming0531/ForceEdit-Fibo-2.0-edit-turbo) target successive edits. Start at strength 1 with a reference and the default steps. The original Diffusers files require conversion: the installed copies use native ComfyUI projection names and combine the separate attention matrices. Studio applies only the adapter; it does not run ForceEdit’s separate progressive anchor blending algorithm.
+- [Fibo Dev Anime](https://huggingface.co/axiomofmind/Fibo-2.0-anime-lora) uses the ComfyUI file at strength 0.7. Example: `{"short_description":"A red sailboat on a quiet lake at twilight","style_medium":"fibo_seinen_style, detailed anime illustration"}`. Non-commercial under the linked Fibo terms; check BRIA’s terms before commercial use.
+- [Qwen Image 2.1 Camera Angles](https://huggingface.co/gribbliest/qwen-image-2.1-qma-camera-angles) uses regular Qwen, a reference image and a prompt such as `<qma> front-left quarter view low-angle shot close-up`. The author recommends strength 1, 30 steps and guidance 3.
+
 ## Benchmark a model
 
 Open **Benchmarks** and pick a model and runtime from the dropdown. Choose **Short** (about 512 prompt tokens), **Long** (about 8,192), or **Both**. Open **Options** to adjust prompt sizes, output limit and runs, or add a benchmark name and a short note.

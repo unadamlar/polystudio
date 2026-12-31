@@ -62,7 +62,8 @@ FILES = {
 }
 
 
-def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cfg=None):
+def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cfg=None,
+             lora="", strength=1., negative=""):
     model = MODELS[key]
     steps = model.steps if steps is None else steps
     cfg = model.cfg if cfg is None else cfg
@@ -72,6 +73,8 @@ def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cf
         raise ValueError("Use 1–100 steps and guidance from 1 to 20.")
     if key == "edit" and not reference:
         raise ValueError("Add an image for Fibo Edit Turbo.")
+    if negative and cfg <= 1:
+        raise ValueError("Raise guidance above 1 to use a negative prompt.")
     graph = {}
 
     def node(name, kind, **inputs):
@@ -79,6 +82,10 @@ def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cf
         return [name, 0]
 
     net = node("model", "UNETLoader", unet_name=model.weights + ".safetensors", weight_dtype="default")
+    if lora:
+        if (not lora.endswith(".safetensors") or any(c in lora for c in "/\\:") or not 0 < strength <= 2):
+            raise ValueError("Choose a local LoRA and a strength above 0 and up to 2.")
+        net = node("lora", "LoraLoaderModelOnly", model=net, lora_name=os.path.join(key, lora), strength_model=strength)
     clip = node("clip", "CLIPLoader", clip_name=model.encoder + ".safetensors", type=model.kind)
     vae = node("vae", "VAELoader", vae_name=model.decoder + ".safetensors")
     dims = {"width": width, "height": height}
@@ -87,14 +94,14 @@ def workflow(key, prompt, width, height, seed, reference=None, *, steps=None, cf
     if ref:
         inputs["images.image_1"] = ref
     if model.kind == "fibo2":
-        pos = node("text", "TextEncodeFibo2", **inputs, negative_prompt="", batch_size=1, **dims)
+        pos = node("text", "TextEncodeFibo2", **inputs, negative_prompt=negative, batch_size=1, **dims)
         neg, latent = ["text", 1], ["text", 2]
     elif key in ("qwen", "turbo"):
-        pos = node("text", "TextEncodeQwenImage21", **inputs, negative_prompt="", resolution=0)
+        pos = node("text", "TextEncodeQwenImage21", **inputs, negative_prompt=negative, resolution=0)
         neg = ["text", 1]
         latent = ["text", 2] if ref else node("latent", "EmptyLatentImage", **dims, batch_size=1)
     else:
-        neg = node("negative", "CLIPTextEncode", clip=clip, text="")
+        neg = node("negative", "CLIPTextEncode", clip=clip, text=negative)
         if key == "minimax":
             # MiniMax numbers its picture inputs from zero.
             if ref:
@@ -148,6 +155,9 @@ class Installation:
             if not path.is_file() or (spec and path.stat().st_size != spec[1]):
                 missing.append(name)
         return missing
+
+    def loras(self, key):
+        return sorted(p.name for p in (self.models / "loras" / key).glob("*.safetensors") if p.is_file())
 
 
 class Engine:
@@ -213,7 +223,7 @@ class Engine:
         paths = self.root / "paths.yaml"
         paths.write_text(json.dumps({"studio": {"base_path": str(install.models), "is_default": True,
                                                    "diffusion_models": "diffusion_models", "text_encoders": "text_encoders",
-                                                   "vae": "vae"}}))
+                                                    "vae": "vae", "loras": "loras"}}))
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]

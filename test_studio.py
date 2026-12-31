@@ -56,6 +56,21 @@ real_run = subprocess.run
 
 
 class ImageRecipes(unittest.TestCase):
+    def test_lora_changes_only_the_denoiser_and_negative_prompt_needs_guidance(self):
+        graph = images.workflow("flux", "Boat", 704, 640, 42, cfg=2, negative="text",
+                                lora="style.safetensors", strength=.7)
+        self.assertEqual(graph["sample"]["inputs"]["model"], ["lora", 0])
+        self.assertEqual(graph["lora"]["inputs"], {"model": ["model", 0], "strength_model": .7,
+                                                  "lora_name": os.path.join("flux", "style.safetensors")})
+        self.assertEqual(graph["negative"]["inputs"]["text"], "text")
+        for key in ("qwen", "fibo"):
+            graph = images.workflow(key, "Boat", 704, 640, 42, cfg=2, negative="text")
+            self.assertEqual(graph["text"]["inputs"]["negative_prompt"], "text")
+        with self.assertRaises(ValueError):
+            images.workflow("flux", "Boat", 704, 640, 42, negative="text")
+        with self.assertRaises(ValueError):
+            images.workflow("flux", "Boat", 704, 640, 42, lora="../style.safetensors")
+
     def test_tuning_reaches_sampler_and_respects_fixed_schedule(self):
         graph = images.workflow("fibo", "Boat", 704, 640, 42, steps=13, cfg=3.5)
         sample = graph["sample"]["inputs"]
@@ -464,6 +479,42 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(p.dimensions(), (1344, 768))
         self.assertEqual(list(p.pictures), ["flux"])
         self.assertIn("16 steps", p.result_details("flux"))
+
+    def test_lora_pairs_restore_settings_and_block_missing_files(self):
+        p = self.image_page()
+        p.prompt.setPlainText("Boat")
+        path = p.install.models / "loras/flux/style.safetensors"
+        path.parent.mkdir(parents=True)
+        path.touch()
+        self.assertEqual(p.install.loras("flux"), [path.name])
+        self.assertEqual(p.install.loras("fibo"), [])
+        p.tuning["flux"].update(lora=path.name, strength=.7, compare=True, cfg=2, negative="text")
+        p.set_size(256, 256)
+        p.runs.setValue(2)
+        p.seed.setText("123")
+        self.assertEqual(p.go.text(), "Generate 4 images")
+        p.stream = mock.Mock()
+        p.engine = mock.Mock(process=None, shared=True)
+        p.engine.start.return_value = None
+        image = p.store / "output.png"
+        QImage(256, 256, QImage.Format.Format_RGB32).save(str(image))
+        p.engine.render.return_value = image.read_bytes(), 1.
+        p.background.run = lambda fn, done: done(fn())
+        p.go.click()
+        calls = p.engine.render.call_args_list
+        self.assertEqual([c.args[4] for c in calls], [123, 124, 123, 124])
+        self.assertEqual([c.kwargs.get("lora") for c in calls], [None, None, path.name, path.name])
+        self.assertTrue(all(c.kwargs["negative"] == "text" and "compare" not in c.kwargs for c in calls))
+        p.reset()
+        p.restore(p.history.item(0))
+        self.assertEqual(p.ordered(p.pictures), ["flux-base", "flux", "flux-2-base", "flux-2"])
+        self.assertNotIn("style", p.result_details("flux-base"))
+        self.assertIn("style 0.7", p.result_details("flux-2"))
+        self.assertTrue(p.tuning["flux"]["compare"])
+        path.unlink()
+        p.refresh_models()
+        self.assertFalse(p.go.isEnabled())
+        self.assertIn("Missing LoRA", p.message.text())
 
     def test_cancel_repeats_keeps_finished_images_and_stops_queue(self):
         p = self.image_page()

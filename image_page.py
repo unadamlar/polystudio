@@ -67,6 +67,42 @@ from look import icon
 SIZES = {"Square": (1024, 1024), "Landscape": (1344, 768), "Portrait": (768, 1344),
          "Wide": (1280, 800), "Tall": (800, 1280)}
 
+# Display name, instructions, recommended strength, requires a reference.
+ADAPTERS = {
+    "ForceEdit-flux-3-image-klein.safetensors": (
+        "ForceEdit", "For successive edits. Try 16 steps. Uses the LoRA only, without anchor blending.", 1., True),
+    "ForceEdit-Fibo-2.0-edit-turbo.safetensors": (
+        "ForceEdit", "For successive edits. Try 4 steps. Uses the LoRA only, without anchor blending.", 1., True),
+    "Fibo-2.0-Anime-LoRA-ComfyUI.safetensors": (
+        "Anime", ("For illustration. Start the style_medium field of a JSON prompt with fibo_seinen_style. "
+                  "Non-commercial use under the Fibo terms."), .7, False),
+    "qwen-image-2.1-qma-camera-angles.safetensors": (
+        "Camera angles", ("Move the camera. Try 30 steps and guidance 3. Example prompt:\n"
+                          "<qma> front-left quarter view low-angle shot close-up"), 1., True),
+}
+
+
+def adapter(name):
+    return ADAPTERS.get(name, (Path(name).stem, "Local file. Check it matches this model and uses ComfyUI keys.", 1., False))
+
+
+def jobs(models, runs, tuning):
+    for key in models:
+        variants = (True, False) if tuning[key].get("compare") and tuning[key].get("lora") else (False,)
+        for base in variants:
+            for run in range(runs):
+                yield key, run, base
+
+
+def result_settings(info, name):
+    key = name.partition("-")[0]
+    settings = info.get("tuning", {}).get(key, defaults()[key]).copy()
+    settings.pop("compare", None)
+    if name.endswith("-base"):
+        settings.pop("lora", None)
+        settings.pop("strength", None)
+    return settings
+
 
 def image_size(image):
     ratio = image.width() / image.height()
@@ -401,6 +437,7 @@ class Images(QSplitter):
         self.addWidget(panel)
         self.gallery = QWidget()
         self.columns = 1
+        self.tile_ratio = 1.
         self.grid = QGridLayout(self.gallery)
         self.grid.setContentsMargins(16, 16, 16, 16)
         self.grid.setSpacing(12)
@@ -519,14 +556,18 @@ class Images(QSplitter):
             needs_image = key == "edit" and self.source.isNull()
             settings = self.tuning[key]
             steps, cfg = settings["steps"], settings["cfg"]
-            box.setText(model.name + ("  ·  Licence" if key == "minimax" else ""))
+            lora = settings.get("lora")
+            label = model.name + ("  ·  Licence" if key == "minimax" else "")
+            if lora:
+                label += f"\n{adapter(lora)[0][:19]} · {settings['strength']:g}×"
+            box.setText(label)
             action = ("Setup…" if problem else "Details…" if missing and key == "minimax" else
                       "Download…" if missing else "Add image…" if needs_image else
-                      f"{steps} step{'s' if steps != 1 else ''}…")
+                      f"{steps} step{'s' if steps != 1 else ''} · LoRA…")
             self.tuners[key].setText(action)
             self.tuners[key].setVisible(not problem)
             self.tuners[key].setAccessibleName(f"{model.name}: {action}")
-            self.tuners[key].setToolTip(f"Tune steps and prompt guidance ({cfg:g})" if not (problem or missing or needs_image)
+            self.tuners[key].setToolTip(f"Tune steps, guidance ({cfg:g}) and LoRA" if not (problem or missing or needs_image)
                                         else action)
             box.setToolTip("\n".join(["Missing files:" if missing else f"{steps} steps  ·  Guidance {cfg:g}",
                                       *(missing or model.files())]))
@@ -556,8 +597,9 @@ class Images(QSplitter):
         dialog = QDialog(self, windowTitle="Generation settings")
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(model.name, objectName="modelTitle"))
+        settings = self.tuning[key]
         steps = spin("Steps", 1, 100)
-        steps.setValue(self.tuning[key]["steps"])
+        steps.setValue(settings["steps"])
         steps.setEnabled(key != "turbo")
         layout.addLayout(row(QLabel("Steps", objectName="blanktitle"), None, steps))
         layout.addWidget(QLabel("Each step refines the image. More steps take longer and may not improve it."
@@ -565,22 +607,96 @@ class Images(QSplitter):
                                 wordWrap=True, objectName="muted"))
         cfg = QDoubleSpinBox(objectName="imageSetting", accessibleName="Prompt guidance", decimals=1, singleStep=.5)
         cfg.setRange(1, 20)
-        cfg.setValue(self.tuning[key]["cfg"])
+        cfg.setValue(settings["cfg"])
         layout.addLayout(row(QLabel("Prompt guidance (CFG)", objectName="blanktitle"), None, cfg))
         layout.addWidget(QLabel("Higher values push harder toward the prompt. They can slow rendering or distort the image. "
                                 "Start with the model default.", wordWrap=True, objectName="muted"))
+        negative = QLineEdit(settings.get("negative", ""), accessibleName="Negative prompt",
+                             placeholderText="What to avoid, e.g. text, watermark", clearButtonEnabled=True)
+        layout.addLayout(row(QLabel("Negative prompt", objectName="caption"), negative))
+        guide = QLabel("Raise guidance above 1 to use a negative prompt.", objectName="muted")
+        layout.addWidget(guide)
+        layout.addWidget(QFrame(objectName="rule"))
+        folder = self.install.models / "loras" / key
+        lora = QComboBox(accessibleName="LoRA")
+        lora.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        strength = QDoubleSpinBox(objectName="imageSetting", accessibleName="LoRA strength", decimals=2, singleStep=.1)
+        strength.setRange(.05, 2)
+        note = QLabel(wordWrap=True, objectName="muted", textFormat=Qt.TextFormat.PlainText,
+                      textInteractionFlags=Qt.TextInteractionFlag.TextSelectableByMouse)
+        compare = QCheckBox("Also generate without this LoRA using the same seed")
+        compare.setChecked(settings.get("compare", False))
+        apply = button("Apply", dialog.accept, "primary")
+
+        def explain():
+            name = lora.currentData()
+            guide.setVisible(cfg.value() <= 1)
+            negative.setEnabled(cfg.value() > 1 or bool(negative.text()))
+            strength.setEnabled(bool(name))
+            compare.setEnabled(bool(name))
+            missing = name and not (folder / name).is_file()
+            needs_image = name and adapter(name)[3] and self.source.isNull()
+            note.setText("File missing. Restore it in the LoRA folder or select Off." if missing else
+                         "Add a reference image before using this LoRA." if needs_image else
+                         adapter(name)[1] if name else
+                         "A LoRA changes a model’s style or editing behavior. To add one, put a compatible "
+                         "ComfyUI .safetensors file in this model’s folder and click Refresh.")
+            lora.setToolTip(name or str(folder))
+            apply.setEnabled(not (missing or needs_image or (negative.text().strip() and cfg.value() <= 1)))
+
+        def refresh():
+            current = lora.currentData() if lora.count() else settings.get("lora")
+            lora.clear()
+            lora.addItem("Off")
+            for name in self.install.loras(key):
+                lora.addItem(adapter(name)[0], name)
+            if current:
+                index = lora.findData(current)
+                if index < 0:
+                    lora.addItem(f"Missing: {current}", current)
+                    index = lora.count() - 1
+                lora.setCurrentIndex(index)
+            explain()
+
+        def open_folder():
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+            except OSError as error:
+                QMessageBox.warning(dialog, "LoRA folder", str(error))
+
+        layout.addLayout(row(QLabel("LoRA", objectName="blanktitle"), None, button("Open LoRA folder", open_folder),
+                             button("Refresh", refresh)))
+        choices = row(lora, QLabel("Strength", objectName="caption"), strength)
+        choices.setStretch(0, 1)
+        layout.addLayout(choices)
+        layout.addWidget(note)
+        layout.addWidget(compare)
         layout.addStretch()
+        refresh()
+        strength.setValue(settings.get("strength", 1.))
+        lora.currentIndexChanged.connect(explain)
+        lora.activated.connect(lambda: strength.setValue(adapter(lora.currentData() or "")[2]))
+        cfg.valueChanged.connect(explain)
+        negative.textChanged.connect(explain)
 
         def reset():
             steps.setValue(model.steps)
             cfg.setValue(model.cfg)
+            negative.clear()
+            lora.setCurrentIndex(0)
+            compare.setChecked(False)
 
-        apply = button("Apply", dialog.accept, "primary")
         apply.setDefault(True)
         layout.addLayout(row(button("Reset to defaults", reset), None, button("Cancel", dialog.reject), apply))
-        dialog.resize(430, 280)
+        dialog.resize(495, 505)
         if dialog.exec():
-            self.tuning[key] = {"steps": steps.value(), "cfg": cfg.value()}
+            values = {"steps": steps.value(), "cfg": cfg.value()}
+            if negative.text().strip():
+                values["negative"] = negative.text().strip()
+            if lora.currentData():
+                values.update(lora=lora.currentData(), strength=strength.value(), compare=compare.isChecked())
+            self.tuning[key] = values
             self.refresh_models()
         dialog.deleteLater()
 
@@ -597,7 +713,14 @@ class Images(QSplitter):
         if self.active:
             return
         n = len(self.selected())
-        count = n * self.runs.value()
+        count = sum(1 for _ in jobs(self.selected(), self.runs.value(), self.tuning))
+        blocked = ""
+        for key in self.selected():
+            name = self.tuning[key].get("lora")
+            if name and adapter(name)[3] and self.source.isNull():
+                blocked = f"Add an image or turn off {adapter(name)[0]} for {MODELS[key].name}."
+            elif name and not (self.install.models / "loras" / key / name).is_file():
+                blocked = f"Missing LoRA for {MODELS[key].name}. Choose another or turn it off."
         w, h = self.dimensions()
         text = bool(self.prompt.toPlainText().strip())
         available = [box for key, box in self.models.items() if key != "minimax" and box.isEnabled()]
@@ -606,7 +729,7 @@ class Images(QSplitter):
         self.go.setText(f"Generate {count} images" if count > 1 else "Generate")
         valid = not self.seed.text() or (self.seed.text().isdecimal() and self.seed.hasAcceptableInput())
         ratio = .25 <= w / h <= 4
-        self.go.setEnabled(bool(n and text and valid and ratio))
+        self.go.setEnabled(bool(n and text and valid and ratio and not blocked))
         self.save.setEnabled(text and valid and ratio)
         self.message.setToolTip("")
         self.message.setText("Use a seed from 0 to 2147483647." if not valid else
@@ -614,7 +737,9 @@ class Images(QSplitter):
                              "Choose Image setup to connect ComfyUI." if not n and self.install.problem() else
                              "Browse & download an image model." if not available and not n else
                              "Choose at least one model." if not n else
+                             blocked if blocked else
                              "Large canvas. Rendering may need more GPU memory." if w * h > 1_600_000 else
+                             "Includes matching images with and without LoRA." if count > n * self.runs.value() else
                              "Each run adds 1 to the seed, shared across models." if self.runs.value() > 1 else
                              "One per model, same seed and size." if n > 1 else "")
         self.message.setVisible(bool(self.message.text()))
@@ -762,7 +887,10 @@ class Images(QSplitter):
             self.tuning = defaults()
             for key, values in info.get("tuning", {}).items():
                 if key in MODELS:
-                    self.tuning[key] = {"steps": int(values["steps"]), "cfg": float(values["cfg"])}
+                    self.tuning[key] = {k: values[k] for k in ("negative", "lora", "strength", "compare") if k in values}
+                    self.tuning[key].update(steps=int(values["steps"]), cfg=float(values["cfg"]))
+                    if values.get("lora"):
+                        self.tuning[key]["strength"] = float(values.get("strength", 1.))
             self.attach(source, clear=not info["edit"])
             self.prompt.setPlainText(info["prompt"])
             self.seed.setText(str(info["seed"]))
@@ -805,10 +933,14 @@ class Images(QSplitter):
         return folder, info
 
     def result_title(self, name):
-        key, _, run = name.partition("-")
+        key, _, run = name.removesuffix("-base").partition("-")
         title = MODELS[key].name
         if self.info.get("runs", 1) > 1:
             title += f"  ·  Run {run or 1}"
+        if name.endswith("-base"):
+            title += "  ·  Base"
+        elif self.info.get("tuning", {}).get(key, {}).get("lora"):
+            title += "  ·  LoRA"
         return title
 
     def result_seed(self, name):
@@ -816,9 +948,11 @@ class Images(QSplitter):
         return result["seed"] if isinstance(result, dict) else self.info["seed"]
 
     def result_details(self, name):
-        key = name.partition("-")[0]
-        settings = self.info.get("tuning", {}).get(key, defaults()[key])
-        return f"Seed {self.result_seed(name)}  ·  {settings['steps']} steps  ·  Guidance {settings['cfg']:g}"
+        settings = result_settings(self.info, name)
+        text = f"Seed {self.result_seed(name)}  ·  {settings['steps']} steps  ·  Guidance {settings['cfg']:g}"
+        if settings.get("lora"):
+            text += f"  ·  {adapter(settings['lora'])[0]} {settings['strength']:g}×"
+        return text
 
     def add_result(self, name, result, image):
         view = QWidget()
@@ -827,7 +961,7 @@ class Images(QSplitter):
         seconds = result["seconds"] if isinstance(result, dict) else result
         title = self.result_title(name)
         view.setToolTip(self.result_details(name))
-        heading = QLabel(title, objectName="runtimeHeading")
+        heading = QLabel(title, objectName="runtimeHeading", wordWrap=True)
         timing = QLabel(f"{seconds:.1f} s", objectName="muted")
         if self.info.get("runs", 1) > 1:
             col.setSpacing(2)
@@ -839,6 +973,7 @@ class Images(QSplitter):
             col.addWidget(QLabel("Image missing", objectName="muted"))
         else:
             self.pictures[name] = self.current / f"{name}.png"
+            self.tile_ratio = image.width() / image.height()
             if max(image.width(), image.height()) > 960:
                 image = image.scaled(960, 960, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             pic = Picture(image)
@@ -859,6 +994,8 @@ class Images(QSplitter):
 
     def arrange(self, *, regroup=False):
         columns = 2 if self.results.width() >= 535 else 1
+        if len(self.tiles) == 2 and self.tile_ratio * (self.results.height() - 115) > self.results.width():
+            columns = 1
         if columns != self.columns or regroup:
             self.columns = columns
             names = list(self.tiles) if self.active else self.ordered(self.tiles)
@@ -867,7 +1004,7 @@ class Images(QSplitter):
 
     @staticmethod
     def ordered(names):
-        return sorted(names, key=lambda name: int(name.partition("-")[2] or 1))
+        return sorted(names, key=lambda name: int(name.removesuffix("-base").partition("-")[2] or 1))
 
     def display(self, results=None):
         while self.grid.count():
@@ -878,7 +1015,7 @@ class Images(QSplitter):
         self.guide.setVisible(bool(results))
         if results:
             for name, result in results.items():
-                key, _, run = name.partition("-")
+                key, _, run = name.removesuffix("-base").partition("-")
                 if key in MODELS and (not run or run.isdecimal()):
                     self.add_result(name, result, read_image(self.current / f"{name}.png"))
             self.arrange(regroup=True)
@@ -924,6 +1061,7 @@ class Images(QSplitter):
         canvas = Comparison(source)
         title = QLabel(objectName="blanktitle")
         against = QComboBox(accessibleName="Compare against")
+        pair = None
         if not source.isNull():
             against.addItem("Original (cropped)" if key and "size" in self.info and
                             tuple(self.info["size"]) != proportional_size(self.source, self.info["size"][0])
@@ -931,6 +1069,9 @@ class Images(QSplitter):
         if key:
             for name in keys:
                 against.addItem(self.result_title(name), name)
+            pair = key.removesuffix("-base") if key.endswith("-base") else key + "-base"
+            if pair in keys:
+                against.setCurrentIndex(against.findData(pair))
         mode = QComboBox(accessibleName="Comparison mode")
         mode.addItems(["Side by side", "Slider", "Result"])
         meta = QLabel(objectName="muted")
@@ -984,7 +1125,7 @@ class Images(QSplitter):
         layout.addWidget(details)
         if compare:
             mode.currentTextChanged.connect(change_mode)
-            if source.isNull():
+            if source.isNull() and pair not in keys:
                 mode.setCurrentText("Result")
             change_mode(mode.currentText())
             against.currentIndexChanged.connect(change_reference)
@@ -996,7 +1137,7 @@ class Images(QSplitter):
         if not show(keys.index(key)):
             dialog.deleteLater()
             return
-        if compare and canvas.source.isNull():
+        if compare and (canvas.source.isNull() or against.currentData()):
             change_reference()
         actions = row(mode, button("−", lambda: canvas.magnify(.8)), button("Fit", lambda: canvas.magnify(0)),
                       button("+", lambda: canvas.magnify(1.25)), None)
@@ -1025,7 +1166,7 @@ class Images(QSplitter):
         if dialog.exec() == 2:
             model = key.partition("-")[0]
             self.tuning = defaults()
-            self.tuning.update(self.info.get("tuning", {}))
+            self.tuning[model] = result_settings(self.info, key)
             self.attach(canvas.image)
             self.set_size(canvas.image.width(), canvas.image.height())
             self.seed.setText(str(self.result_seed(key)))
@@ -1065,7 +1206,8 @@ class Images(QSplitter):
             return
         self.current, self.info = saved
         self.state.setText("Starting local engine…")
-        self.queue = [(key, run) for key in self.info["models"] for run in range(self.info["runs"])]
+        self.queue = list(jobs(self.info["models"], self.info["runs"], self.info["tuning"]))
+        self.total = len(self.queue)
         self.errors = []
         self.idle.stop()
         self.cancelled.clear()
@@ -1111,7 +1253,7 @@ class Images(QSplitter):
             self.progress_bar.setRange(0, data["max"])
             self.progress_bar.setValue(data["value"])
         elif event["type"] == "executing":
-            phase = {"model": "Loading model", "clip": "Loading prompt encoder", "text": "Reading prompt",
+            phase = {"model": "Loading model", "lora": "Applying LoRA", "clip": "Loading prompt encoder", "text": "Reading prompt",
                      "source": "Reading image", "condition": "Reading image", "sample": "Starting render",
                      "decode": "Decoding image", "save": "Saving image"}
             self.stage = phase.get(data.get("node"), self.stage)
@@ -1130,12 +1272,13 @@ class Images(QSplitter):
                 self.stream = QWebSocket()
                 self.stream.textMessageReceived.connect(self.progress)
                 self.stream.open(QUrl(f"ws://127.0.0.1:{self.engine.port}/ws?clientId={self.engine.client}"))
-        key, run = self.queue.pop(0)
+        key, run, base = self.queue.pop(0)
         name = f"{key}-{run + 1}" if run else key
+        if base:
+            name += "-base"
         seed = (int(self.info["seed"]) + run) % 2**31
-        count = len(self.info["models"]) * self.info["runs"]
         suffix = "  ·  Shared engine" if self.engine.shared else ""
-        self.state.setText(f"{count - len(self.queue)}/{count}  ·  {self.result_title(name)}{suffix}")
+        self.state.setText(f"{self.total - len(self.queue)}/{self.total}  ·  {self.result_title(name)}{suffix}")
         self.stage = "Waiting for engine" if self.engine.shared else "Preparing"
         self.first_step = None
         self.progress_bar.setRange(0, 0)
@@ -1153,7 +1296,7 @@ class Images(QSplitter):
                     raise OSError("Couldn’t prepare the input image.")
                 self.reference = self.engine.upload(bytes(buffer.data()))
             return self.engine.render(key, self.info["prompt"], w, h, seed, self.reference, self.cancelled,
-                                      **self.info["tuning"][key])
+                                      **result_settings(self.info, name))
 
         def done(result):
             if isinstance(result, RuntimeError) and (self.engine.shared or self.engine.process.poll() is None):
