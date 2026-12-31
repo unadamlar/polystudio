@@ -481,24 +481,23 @@ class Images(QSplitter):
         form.addLayout(row(QLabel("Runs per model", objectName="caption"), self.runs, None,
                             QLabel("Seed", objectName="caption"), self.seed))
         self.compare_settings = button("Compare settings…", self.configure_grid, "linkbtn")
-        form.addWidget(self.compare_settings)
+        self.clear_grid = button("Clear grid", self.model_changed, "linkbtn")
+        form.addLayout(row(None, self.compare_settings, self.clear_grid, None))
         form.addWidget(QFrame(objectName="rule"))
         self.all = button("Select all", self.select_all, "linkbtn")
         self.browse = button("Browse && download…", lambda: self.catalog())
         form.addLayout(row(QLabel("Models", objectName="blanktitle"), None, self.browse, self.all))
         self.models = {}
         self.tuners = {}
-        models = QGridLayout()
-        models.setVerticalSpacing(1)
+        models = QVBoxLayout()
+        models.setSpacing(1)
         form.addLayout(models)
-        for i, (key, model) in enumerate(MODELS.items()):
+        for key, model in MODELS.items():
             check = QCheckBox(model.name)
             self.models[key] = check
             check.toggled.connect(self.model_changed)
             self.tuners[key] = button("", lambda _, k=key: self.tune(k), "linkbtn")
-            models.addWidget(check, i, 0)
-            models.addWidget(self.tuners[key], i, 1)
-        models.setColumnStretch(0, 1)
+            models.addLayout(row(check, None, self.tuners[key]))
         self.prompt.textChanged.connect(self.update_action)
         self.seed.textChanged.connect(self.update_action)
         scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
@@ -650,15 +649,18 @@ class Images(QSplitter):
             label = model.name + ("  ·  Licence" if key == "minimax" else "")
             if lora:
                 label += f"\n{adapter(lora)[0][:19]} · {settings['strength']:g}×"
+            if settings.get("control"):
+                label += f"\nControlNet {settings['control']:g}"
             box.setText(label)
+            tools = "ControlNet" if key == "qwen" else "LoRA"
             action = ("Setup…" if problem else "Details…" if missing and key == "minimax" else
                       "Download…" if missing else "Add image…" if needs_image else
-                      f"{steps} step{'s' if steps != 1 else ''} · LoRA…")
+                      f"{steps} step{'s' if steps != 1 else ''} · {tools}…")
             self.tuners[key].setText(action)
             self.tuners[key].setVisible(not problem)
             self.tuners[key].setAccessibleName(f"{model.name}: {action}")
-            self.tuners[key].setToolTip(f"Tune steps, guidance ({cfg:g}) and LoRA" if not (problem or missing or needs_image)
-                                        else action)
+            tip = f"Tune steps, guidance ({cfg:g}) and LoRA" + (" · Keep edges with ControlNet" if key == "qwen" else "")
+            self.tuners[key].setToolTip(action if problem or missing or needs_image else tip)
             box.setToolTip("\n".join(["Missing files:" if missing else f"{steps} steps  ·  Guidance {cfg:g}",
                                       *(missing or model.files())]))
             box.setEnabled(not (problem or missing or needs_image))
@@ -823,10 +825,6 @@ class Images(QSplitter):
         self.update_action()
 
     def configure_grid(self):
-        if self.sweep:
-            self.sweep = []
-            self.update_action()
-            return
         if len(self.selected()) != 1:
             QMessageBox.information(self, "Compare settings", "Select one model to compare its settings.")
             return
@@ -836,10 +834,14 @@ class Images(QSplitter):
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(MODELS[key].name, objectName="modelTitle"))
         layout.addWidget(QLabel("Separate values with commas. Every combination uses the same seed."))
-        steps = QLineEdit(str(settings["steps"]), accessibleName="Step values")
+        def values(field):
+            unique = dict.fromkeys(entry[field] for entry in self.sweep if field in entry)
+            return ", ".join(map(str, unique)) if unique else f"{settings.get(field, 1):g}"
+
+        steps = QLineEdit(values("steps"), accessibleName="Step values")
         steps.setEnabled(key != "turbo")
-        cfg = QLineEdit(f"{settings['cfg']:g}", accessibleName="Guidance values")
-        strength = QLineEdit(f"{settings.get('strength', 1):g}", accessibleName="LoRA strength values")
+        cfg = QLineEdit(values("cfg"), accessibleName="Guidance values")
+        strength = QLineEdit(values("strength"), accessibleName="LoRA strength values")
         strength.setEnabled(bool(settings.get("lora")))
         for label, field in (("Steps", steps), ("Guidance", cfg), ("LoRA strength", strength)):
             layout.addLayout(row(QLabel(label), field))
@@ -860,6 +862,8 @@ class Images(QSplitter):
         for field in (steps, cfg, strength):
             field.textChanged.connect(validate)
         apply.setEnabled(False)
+        if self.sweep:
+            validate()
         layout.addLayout(row(None, button("Cancel", dialog.reject), apply))
         if dialog.exec():
             self.sweep = combinations(settings, steps.text(), cfg.text(), strength.text())
@@ -889,7 +893,8 @@ class Images(QSplitter):
         files = 1 + len(self.batch) - skipped
         self.batch_button.setText(f"Batch · {files} ready" + (f" · {skipped} skipped" if skipped else "") + " · Review…")
         self.runs.setEnabled(not self.sweep)
-        self.compare_settings.setText(f"Clear grid · {len(self.sweep)} combinations" if self.sweep else "Compare settings…")
+        self.clear_grid.setVisible(bool(self.sweep))
+        self.compare_settings.setText(f"Edit grid · {len(self.sweep)} combinations…" if self.sweep else "Compare settings…")
         n = len(self.selected())
         count = len(self.sweep) or sum(1 for _ in jobs(self.selected(), self.runs.value(), self.tuning))
         blocked = ""
@@ -1226,6 +1231,8 @@ class Images(QSplitter):
                     continue
                 name = info.get("name") or info.get("setup") or " ".join(info["prompt"].split())
                 label = "Saved setup" if info.get("name") else info["date"]
+                if "qwen" in info.get("models", []) and (control := info.get("tuning", {}).get("qwen", {}).get("control")):
+                    name = f"ControlNet {control:g} · {name}"
                 if info.get("filename") and not info.get("name"):
                     name = info["filename"] + " · " + name
                 if info.get("favorites"):
@@ -1273,6 +1280,8 @@ class Images(QSplitter):
                 if key not in MODELS or (run and not run.isdecimal()):
                     continue
                 label = MODELS[key].name + (f" · {run}" if run else "")
+                if control := info.get("tuning", {}).get(key, {}).get("control"):
+                    label += f" · ControlNet {control:g}"
                 if name.endswith("-base"):
                     label += " · Base"
                 if name in info.get("favorites", []):

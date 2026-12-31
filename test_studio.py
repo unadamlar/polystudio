@@ -695,6 +695,41 @@ class StudioTest(unittest.TestCase):
         self.assertIn("lost.png", p.message.toolTip())
         self.assertFalse(p.batch)
 
+    def test_edit_grid_keeps_values_on_cancel_and_updates_all_axes_on_apply(self):
+        p = self.image_page()
+        p.tuning["flux"].update(lora="style.safetensors", strength=1.)
+        grid = combinations(p.tuning["flux"], "4,8", "1, 2", ".4,.8")
+        p.sweep = grid
+        p.update_action()
+
+        def edit(dialog):
+            steps, guidance, strength = dialog.findChildren(QLineEdit)
+            self.assertEqual(steps.text(), "4, 8")
+            self.assertEqual(guidance.text(), "1.0, 2.0")
+            self.assertEqual(strength.text(), "0.4, 0.8")
+            steps.setText("6,9,12")
+            return accept
+
+        for accept in (0, 1):
+            with mock.patch.object(QDialog, "exec", edit):
+                p.configure_grid()
+            self.assertEqual(len(p.sweep), 12 if accept else 8)
+        p.clear_grid.click()
+        self.assertFalse(p.sweep)
+        self.assertTrue(p.runs.isEnabled())
+
+    def test_controlnet_is_visible_before_rendering_and_in_history(self):
+        p = self.image_page()
+        p.attach(QImage(512, 320, QImage.Format.Format_RGB32))
+        p.models["flux"].setChecked(False)
+        p.models["qwen"].setChecked(True)
+        p.tuning["qwen"]["control"] = .8
+        p.refresh_models()
+        self.assertIn("ControlNet", p.tuners["qwen"].text())
+        self.assertIn("ControlNet 0.8", p.models["qwen"].text())
+        p.snapshot("Use outlines")
+        self.assertIn("ControlNet 0.8", p.history.item(0).text())
+
     def test_grid_runs_each_input_with_identical_seeds_and_records_settings(self):
         p = self.image_page()
         paths = [str(p.store / name) for name in ("first.png", "next.png")]
