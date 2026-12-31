@@ -412,6 +412,64 @@ class StudioTest(unittest.TestCase):
         page.reset()
         return page
 
+    def test_image_prompt_enter_and_preview(self):
+        p = self.image_page()
+        p.attach(QImage(1280, 800, QImage.Format.Format_RGB32))
+        self.assertTrue(p.guide.text().startswith("Original"))
+        p.set_size(512, 512)
+        self.assertIn("Center crop", p.guide.text())
+        p.prompt.setPlainText("Boat")
+        with mock.patch.object(p, "engine_available", return_value=False) as generate:
+            QTest.keyClick(p.prompt, Qt.Key.Key_Return)
+            QTest.keyClick(p.prompt, Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)
+            self.assertEqual(generate.call_count, 2)
+            self.assertEqual(p.prompt.toPlainText(), "Boat")
+            QTest.keyClick(p.prompt, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+            self.assertIn("\n", p.prompt.toPlainText())
+            self.assertEqual(generate.call_count, 2)
+
+    def test_image_sessions_keep_groups_and_delete_only_the_selected_run(self):
+        p = self.image_page()
+        p.prompt.setPlainText("Sailboat")
+        p.attach(QImage(512, 512, QImage.Format.Format_RGB32))
+        setup, _ = p.snapshot("Trip")
+        folder, info = p.snapshot()
+        path = folder / "run.json"
+        info["results"]["flux"] = 1.
+        p.write_info(path, info)
+        for name in ("flux.png", "flux-4x.png", "flux.safetensors"):
+            (folder / name).write_bytes((folder / "input.png").read_bytes())
+        p.restore(path)
+        p.change_session(path, "title", "Sunset")
+        p.change_session(path, "group", "Lake")
+        p.toggle_favorite("flux")
+        self.assertIn("Sunset", p.history.item(0).text())
+        self.assertIn("Lake", p.history.item(0).text())
+        self.assertEqual(p.prompt.toPlainText(), "Sailboat")
+        p.session_type.setCurrentIndex(2)
+        self.assertEqual(p.history.count(), 1)
+        self.assertIn("Saved setup", p.history.item(0).text())
+        p.session_type.setCurrentIndex(0)
+        p.groups.setCurrentIndex(p.groups.findData("Lake"))
+        self.assertEqual(p.history.count(), 1)
+        with mock.patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Cancel):
+            p.delete_session(path)
+        self.assertTrue(path.exists())
+        with mock.patch.object(QMessageBox, "exec", return_value=Yes):
+            other = folder / "personal.png"
+            other.touch()
+            with mock.patch.object(QMessageBox, "warning") as warn:
+                p.delete_session(path)
+                warn.assert_called_once()
+            self.assertTrue(other.is_file())
+            self.assertTrue((folder / "flux.png").exists())
+            other.unlink()
+            p.delete_session(path)
+        self.assertFalse(folder.exists())
+        self.assertIsNone(p.current)
+        self.assertTrue((setup / "input.png").is_file())
+        self.assertEqual(p.history.count(), 1)
+
     def test_image_catalog_reuses_components_and_protects_local_files(self):
         p = self.image_page()
         name = images.MODELS["flux"].files()[0]

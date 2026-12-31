@@ -1,6 +1,7 @@
 """PolyStudio's local image workspace."""
 import json
 import math
+import re
 import secrets
 import shutil
 import threading
@@ -51,6 +52,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -413,21 +415,31 @@ class Images(QSplitter):
         self.toolbar.setLayout(tools)
 
         self.sidebar = QWidget()
-        self.history = QListWidget(objectName="imageHistory", accessibleName="Image history",
+        self.history = QListWidget(objectName="imageHistory", accessibleName="Image sessions",
                                    horizontalScrollBarPolicy=Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
                                    textElideMode=Qt.TextElideMode.ElideRight)
         self.history.itemClicked.connect(self.restore)
         self.history.itemActivated.connect(self.restore)
-        self.new = button("New image", self.reset)
+        self.history.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.history.customContextMenuRequested.connect(self.session_menu)
+        self.new = button("New session", self.reset)
         side = QVBoxLayout(self.sidebar)
         side.setContentsMargins(0, 10, 0, 0)
-        side.addLayout(row(QLabel("Saved & recent", objectName="caption"), None, self.new))
+        side.addLayout(row(QLabel("Image sessions", objectName="blanktitle"), None, self.new))
+        self.session_type = QComboBox(accessibleName="Session type")
+        self.session_type.addItems(["All sessions", "Generations", "Saved setups"])
+        self.groups = QComboBox(accessibleName="Session group")
+        self.groups.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.groups.setMinimumWidth(90)
+        self.session_type.currentIndexChanged.connect(self.filter_history)
+        self.groups.currentIndexChanged.connect(self.filter_history)
+        side.addLayout(row(self.session_type, self.groups))
         self.favorites = QCheckBox("Favorites only")
-        self.favorites.toggled.connect(self.load_history)
-        side.addWidget(self.favorites)
+        self.favorites.toggled.connect(self.filter_history)
         self.back = button("Previous", self.previous, "linkbtn")
         self.back.setToolTip("Return to the result this edit started from.")
-        side.addLayout(row(self.back, None, button("Branches…", self.branches, "linkbtn")))
+        side.addLayout(row(self.favorites, None, self.back, button("Branches…", self.branches, "linkbtn")))
+        side.addWidget(QLabel("Right-click to rename, group or delete.", wordWrap=True, objectName="muted"))
         side.addWidget(self.history)
 
         self.controls = QWidget()
@@ -1280,8 +1292,8 @@ class Images(QSplitter):
             self.shape.addItem(name, size)
         self.shape.addItem("Custom")
 
-    def open_folder(self):
-        path = self.current or self.store
+    def open_folder(self, *, folder=None):
+        path = folder or self.current or self.store
         try:
             path.mkdir(parents=True, exist_ok=True)
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
@@ -1289,40 +1301,164 @@ class Images(QSplitter):
             QMessageBox.warning(self, "Open folder", str(error))
 
     def load_history(self):
-        self.history.clear()
         self.records = {}
-        saved = 0
+        groups = set()
         for path in sorted(self.store.glob("*/run.json"), reverse=True):
             try:
+                if path.is_symlink() or path.parent.resolve() != self.store.resolve() / path.parent.name:
+                    continue
                 info = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(info, dict) or not isinstance(info.get("prompt"), str):
                     continue
+                if isinstance(info.get("group"), str) and info["group"]:
+                    groups.add(info["group"])
                 self.records[path.parent.name] = (path, info)
+            except (OSError, ValueError, RuntimeError):
+                continue
+        selected = self.groups.currentData()
+        self.groups.blockSignals(True)
+        self.groups.clear()
+        self.groups.addItem("All groups")
+        self.groups.addItem("Ungrouped", "")
+        for group in sorted(groups, key=str.casefold):
+            self.groups.addItem(group, group)
+        if selected is not None:
+            self.groups.setCurrentIndex(max(0, self.groups.findData(selected)))
+        self.groups.blockSignals(False)
+        self.filter_history()
+
+    def filter_history(self):
+        self.history.clear()
+        kind = self.session_type.currentIndex()
+        group = self.groups.currentData()
+        for path, info in self.records.values():
+            try:
+                setup = bool(info.get("name"))
+                if kind and setup != (kind == 2):
+                    continue
+                if group is not None and info.get("group", "") != group:
+                    continue
                 if self.favorites.isChecked() and not info.get("favorites"):
                     continue
-                name = info.get("name") or info.get("setup") or " ".join(info["prompt"].split())
-                label = "Saved setup" if info.get("name") else info["date"]
-                if info.get("filename") and not info.get("name"):
+                name = info.get("title") or info.get("name") or info.get("setup") or " ".join(info["prompt"].split())
+                count = len(info.get("results", {}))
+                label = "Saved setup" if setup else f"{count} image" + ("s" if count != 1 else "")
+                label += "  ·  " + info["date"]
+                if info.get("filename") and not (setup or info.get("title")):
                     name = info["filename"] + " · " + name
                 if "qwen" in info.get("models", []) and (control := info.get("tuning", {}).get("qwen", {}).get("control")):
                     name = f"ControlNet {control:g} · {name}"
                 if info.get("favorites"):
                     name = "★ " + name
-                if info.get("results"):
-                    keys = list(info["results"])
-                    label += "  ·  " + (f"{len(keys)} images" if len(keys) > 1 else MODELS[keys[0].partition("-")[0]].name)
+                if info.get("group"):
+                    label = info["group"] + "  ·  " + label
                 item = QListWidgetItem(name[:75] + "\n" + label)
                 item.setData(Qt.ItemDataRole.UserRole, path)
-                item.setToolTip(name[:500])
-                if info.get("name"):
-                    self.history.insertItem(saved, item)
-                    saved += 1
-                else:
-                    self.history.addItem(item)
+                models = ", ".join(MODELS[k].name for k in info.get("models", []) if k in MODELS)
+                item.setToolTip(f"{label}\n{models}\n{info['prompt'][:500]}")
+                self.history.addItem(item)
                 if self.current == path.parent:
                     self.history.setCurrentItem(item)
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 continue
+
+    def session_menu(self, pos):
+        item = self.history.itemAt(pos)
+        if not item or self.active:
+            return
+        path = item.data(Qt.ItemDataRole.UserRole)
+        _, info = self.records[path.parent.name]
+        menu = QMenu(self.history)
+        menu.addAction("Open", lambda: self.restore(path))
+        menu.addAction("Open folder", lambda: self.open_folder(folder=path.parent))
+        menu.addAction("Copy prompt", lambda: QApplication.clipboard().setText(info["prompt"]))
+        menu.addSeparator()
+
+        def rename():
+            field = "name" if info.get("name") else "title"
+            title = info.get(field) or info.get("setup") or " ".join(info["prompt"].split())[:75]
+            value, ok = QInputDialog.getText(self, "Rename session", "Name", text=title)
+            if ok and value.strip():
+                self.change_session(path, field, value.strip())
+
+        def new_group():
+            value, ok = QInputDialog.getText(self, "New group", "Group name")
+            if ok and value.strip():
+                self.change_session(path, "group", value.strip())
+
+        menu.addAction("Rename…", rename)
+        move = menu.addMenu("Move to group")
+        move.addAction("New group…", new_group)
+        move.addSeparator()
+        for i in range(1, self.groups.count()):
+            group = self.groups.itemData(i)
+            action = move.addAction(self.groups.itemText(i).replace("&", "&&"),
+                                    lambda _, g=group: self.change_session(path, "group", g))
+            action.setCheckable(True)
+            action.setChecked(info.get("group", "") == group)
+        menu.addSeparator()
+        menu.addAction("Delete from disk…", lambda: self.delete_session(path))
+        menu.exec(self.history.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+
+    def change_session(self, path, field, value):
+        try:
+            info = json.loads(path.read_text(encoding="utf-8"))
+            info[field] = value
+            self.write_info(path, info)
+        except (OSError, ValueError, TypeError) as error:
+            QMessageBox.warning(self, "Update session", str(error))
+            return
+        if self.current == path.parent:
+            self.info[field] = value
+            if field == "name":
+                self.setup_name = value
+        self.load_history()
+
+    def delete_session(self, path):
+        folder = path.parent
+        if self.active or folder.name not in self.records or folder.parent != self.store:
+            return
+        if self.anchor and self.anchor[1].parent == folder and folder != self.current:
+            QMessageBox.information(self, "Delete session", "This edit needs the session’s ForceEdit data. Start a new session first.")
+            return
+        _, info = self.records[folder.name]
+        title = info.get("name") or info.get("title") or info.get("setup") or info["prompt"][:70]
+        count = len(info.get("results", {}))
+        outputs = f" and {count} generated image" + ("s" if count != 1 else "") if count else ""
+        confirm = QMessageBox(QMessageBox.Icon.Warning, "Delete session from disk?",
+                              f"Permanently delete “{title}”{outputs}?",
+                              QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
+        confirm.setTextFormat(Qt.TextFormat.PlainText)
+        confirm.setInformativeText("This also removes upscales, saved inputs, masks and settings in this folder. "
+                                   "Original files outside it and other sessions are kept.\n\n" + str(folder))
+        confirm.button(QMessageBox.StandardButton.Yes).setText("Delete from disk")
+        confirm.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if confirm.exec() != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            if (folder.resolve() != self.store.resolve() / folder.name or path.is_symlink()
+                    or not re.fullmatch(r"\d{8}-\d{6}-\d{6}", folder.name)):
+                raise ValueError("This is not a local Studio session folder.")
+            files = list(folder.iterdir())
+            for file in files:
+                if not file.is_file() or file.is_symlink() or not re.fullmatch(
+                        r"run\.json|input\.safetensors|(?:input|mask|reference-\d+)\.png|"
+                        rf"(?:{'|'.join(MODELS)})(?:-\d+)?(?:-base)?(?:-4x\.png|\.png|\.safetensors)", file.name):
+                    raise ValueError(f"Move {file.name} out of the session folder before deleting it.")
+            for file in files:
+                if file != path:
+                    file.unlink()
+            path.unlink()
+            folder.rmdir()
+        except (OSError, ValueError, RuntimeError) as error:
+            QMessageBox.warning(self, "Delete session", str(error))
+        if not path.exists() and self.current == folder:
+            self.reset()
+        if self.parent_edit and self.parent_edit[0] == folder.name and not path.exists():
+            self.parent_edit = None
+            self.back.setEnabled(False)
+        self.load_history()
 
     def previous(self):
         if self.parent_edit:
@@ -1465,7 +1601,7 @@ class Images(QSplitter):
             if info.get("anchor") in FORCEEDIT:
                 self.anchor = (info["anchor"], path.parent / "input.safetensors")
             self.parent_edit = info.get("parent")
-            self.back.setEnabled(bool(self.parent_edit))
+            self.back.setEnabled(bool(self.parent_edit and self.parent_edit[0] in self.records))
             self.filename = info.get("filename", "")
             self.apply_preset(info)
             self.current = path.parent
@@ -1488,6 +1624,12 @@ class Images(QSplitter):
                 "prompt": self.prompt.toPlainText(), "models": self.selected(),
                 "size": self.dimensions(), "runs": self.runs.value(), "tuning": self.tuning.copy(),
                 "seed": seed, "edit": not self.source.isNull(), "results": {}}
+        group = self.groups.currentData()
+        if group is None:
+            origin = self.current.name if self.current else self.parent_edit[0] if self.parent_edit else None
+            group = self.records.get(origin, (None, {}))[1].get("group")
+        if group:
+            info["group"] = group
         if self.sweep:
             info.update(grid=self.sweep, runs=len(self.sweep))
         if self.filename:
@@ -1538,10 +1680,15 @@ class Images(QSplitter):
             title += "  ·  LoRA"
         return title
 
+    @staticmethod
+    def write_info(path, info):
+        out = QSaveFile(str(path))
+        data = json.dumps(info, indent=2).encode()
+        if not out.open(QIODevice.OpenModeFlag.WriteOnly) or out.write(data) != len(data) or not out.commit():
+            raise OSError(out.errorString())
+
     def save_results(self):
-        tmp = self.current / "run.tmp"
-        tmp.write_text(json.dumps(self.info, indent=2), encoding="utf-8")
-        tmp.replace(self.current / "run.json")
+        self.write_info(self.current / "run.json", self.info)
 
     def toggle_favorite(self, name):
         favorites = set(self.info.get("favorites", []))
