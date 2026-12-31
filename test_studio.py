@@ -1361,7 +1361,7 @@ class StudioTest(unittest.TestCase):
         original = first.read_bytes()
         second = self.other_model({**c, "args": c["args"] + ["--max-context", "128000"]})
         self.assertEqual((self.w.models.count(), self.w.profile.count()), (1, 2))
-        self.assertEqual(self.w.add_runtime.text(), "Add llama.cpp settings")
+        self.assertTrue(self.w.add_runtime.isHidden())  # Empty GGUF, no readable architecture.
         self.assertEqual(self.w.profile.currentText(), "PolyStrata · 128,000 tokens")
         self.row.set("2048")
         self.answers[:] = [No]
@@ -2370,6 +2370,41 @@ class StudioTest(unittest.TestCase):
             resume.assert_called_once_with("model.strata", "Strata")
 
     @mock.patch.object(M.strata, "executable", return_value=sys.executable)
+    @mock.patch.object(llamacpp, "executable", return_value=sys.executable)
+    def test_add_runtime_waits_for_this_build_and_ignores_stale_results(self, _llama, _exe):
+        w = self.w
+        w.arch = "qwen4exp"
+        with mock.patch.object(w.background, "run") as worker:
+            w.show_profiles()
+            check, done = worker.call_args.args
+            self.assertTrue(w.add_runtime.isHidden())
+            with mock.patch.object(llamacpp, "tokenizer", return_value=Path("llama-tokenize")), \
+                    mock.patch.object(M.subprocess, "run"), mock.patch.object(M.strata, "run", side_effect=ValueError("Unknown variant")):
+                done(check())
+            self.assertEqual(w.other_runtimes, ["llama.cpp"])
+            self.assertEqual(w.add_runtime.text(), "Add llama.cpp settings")
+            w.show_profiles()
+            worker.assert_called_once()
+            w.refresh_models()
+            done(["Strata"])
+            self.assertTrue(w.add_runtime.isHidden())
+            self.assertFalse(w.other_runtimes)
+
+    def test_import_uses_file_checks_before_catalog_is_ready(self):
+        w = self.w
+        model = str(SANDBOX / "m.gguf")
+        self.assertIsNone(w.discover.cat)
+        with mock.patch.object(M.QFileDialog, "getOpenFileName", return_value=(model, "")), \
+                mock.patch.object(M, "gguf_meta", return_value={"general.architecture": "muse-glimmer"}), \
+                mock.patch.object(llamacpp, "executable", return_value=sys.executable), \
+                mock.patch.object(llamacpp, "tokenizer", return_value=Path("llama-tokenize")), \
+                mock.patch.object(w.background, "run", lambda fn, done: done(fn())), \
+                mock.patch.object(M.subprocess, "run", side_effect=[None, subprocess.CalledProcessError(1, "setup")]), \
+                mock.patch.object(w, "import_gguf") as add:
+            w.add_model()
+            add.assert_called_once_with(model, "llama.cpp")
+
+    @mock.patch.object(M.strata, "executable", return_value=sys.executable)
     def test_strata_shared_weights_and_independent_profiles(self, _exe):
         w = self.w
         poly, c = w.selected()
@@ -2377,7 +2412,10 @@ class StudioTest(unittest.TestCase):
         llama = llamacpp.register(model)
         self.addCleanup(llama.unlink, missing_ok=True)
         before = (poly.read_bytes(), llama.read_bytes())
-        w.refresh_models()
+        with mock.patch.object(w.background, "run", lambda fn, done: done(fn())), \
+                mock.patch.object(M, "gguf_meta", return_value={"general.architecture": "qwen4exp"}), \
+                mock.patch.object(M.strata, "run", return_value={"plan": {"candidate_selection": {"family": "qwen4"}}}):
+            w.refresh_models()
         self.assertEqual(w.add_runtime.text(), "Add Strata settings")
         with mock.patch.object(w.background, "run", lambda fn, done: done(fn())), mock.patch.object(M.strata, "plan"):
             w.add_runtime.click()

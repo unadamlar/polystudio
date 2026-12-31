@@ -23,6 +23,7 @@ FEED = f"https://github.com/{REPO}/releases/latest/download"
 SETTINGS_KEY = "strata/exe"
 # Terminal 0.2.35's GGUF importer checks architecture first, then the exact build.
 GGUF_ARCHS = {*INKLING, *QWEN4, "qwen35moe", "hy_v4_flash", "nemochonk"}
+QWEN4_SPLIT = re.compile(r"Qwen4-35B-A3B-(UD-(?:IQ4_XS|IQ3_XXS|Q4_K_XL))-00001-of-00002\.gguf", re.IGNORECASE)
 SECTIONS = [
     ("Model", [
         Setting("--context", "Context size", "int", "8192 tokens", "Maximum tokens in a conversation, including the reply. Minimum 1,024."),
@@ -173,6 +174,15 @@ def configs():
     return profiles.configs(profiles_dir(), "base", NAME, executable(), 8082, "preset")
 
 
+def accepts_gguf(path):
+    # These builds need the explicit family and size supplied by command().
+    if QWEN4_SPLIT.fullmatch(Path(path).name):
+        plan({"exe": executable(), "preset": "polystudio-check", "port": 8082, "args": ["--model", path]})
+        return True
+    preview = run([executable(), "models", "import", "--plan", "--json", path], timeout=15)["plan"]
+    return bool(preview.get("candidate_selection")) and not preview.get("issues")
+
+
 def register(path, launch=None, *, build=None):
     if not build and Path(path).suffix.lower() not in (".gguf", ".strata"):
         raise ValueError("Choose a GGUF or Strata model.")
@@ -246,7 +256,7 @@ def command(c):
             # A custom label makes setup use this file even when both builds share a folder.
             cmd.extend(["--family", "nemochonk", "--model", nano[1].title(), "--custom-label", Path(model).stem])
         # Terminal 0.1.85 needs an explicit size to recognise Unsloth's two-shard Qwen4.
-        elif qwen := re.fullmatch(r"Qwen4-35B-A3B-(UD-(?:IQ4_XS|IQ3_XXS|Q4_K_XL))-00001-of-00002\.gguf", name, re.I):
+        elif qwen := QWEN4_SPLIT.fullmatch(name):
             cmd.extend(["--family", "qwen4-35b-a3b", "--model", qwen[1]])
     for key, default in (("--context", "8192"), ("--parallel", "1"), ("--vision", "off"), ("--drafting", "auto")):
         cmd.extend([key, flags.get(key, [default])[-1]])

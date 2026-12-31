@@ -4,7 +4,9 @@ Details behind the [README](../README.md).
 
 ## Models
 
-In **My models**, choose a runtime under the model name. Use **Add runtime…** to share a GGUF. When only one runtime can be added, the button names it. If a model is already running, choose **Switch runtime** to start it with your selection. Each runtime must support the model architecture and quantization.
+In **My models**, choose a runtime under the model name. **Add runtime…** appears when another installed runtime passes a check on the selected GGUF files. When only one qualifies, the button names it. If a model is already running, choose **Switch runtime** to start it with your selection.
+
+Studio checks the files with Strata’s import planner, PolyStrata’s setup and llama.cpp’s tokenizer. The tokenizer checks architecture and vocabulary. Loading the weights can still reveal an unsupported quantization. If your llama.cpp installation has no `llama-tokenize` beside `llama-server`, use **Import model…** to add it manually.
 
 ### Strata
 

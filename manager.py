@@ -24,7 +24,7 @@ from PyQt6.QtCore import QEvent, QProcess, QRegularExpression, QSettings, QSize,
 from PyQt6.QtGui import (QDesktopServices, QDoubleValidator, QFontDatabase, QIcon, QIntValidator, QKeySequence,
                          QRegularExpressionValidator, QShortcut, QTextCursor)
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
-                             QLayout, QLineEdit, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                             QLayout, QLineEdit, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
                              QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout,
                              QWidget, QWIDGETSIZE_MAX)
 
@@ -43,7 +43,7 @@ from image_page import Images  # noqa: E402
 from connections import Connections  # noqa: E402
 from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING  # noqa: E402
 from installer import (DFLASH, NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, Readme, SetupRun, Welcome,  # noqa: E402
-                       data_dir, graphics_cards, interrupt, is_install, managed_root, start_setup)
+                       data_dir, graphics_cards, interrupt, is_install, managed_root, start_setup, venv_python)
 from look import ACCENT, AMBER, GREEN, GREY, RED, InstalledModels, ModelList, RuntimeChanges, RuntimeRow, icon, style  # noqa: E402
 
 
@@ -154,6 +154,31 @@ def profile_context(c):
 def model_missing(c):
     m = model_path(c)
     return [f for f in shards(m) if not f.is_file()] if m else []
+
+
+def checked_runtimes(path, choices):
+    """Ask the installed tools about this build without loading weights or creating profiles."""
+    accepted = []
+    for name in choices:
+        try:
+            if name == strata.NAME:
+                if strata.accepts_gguf(path):
+                    accepted.append(name)
+                continue
+            if name == polystrata.NAME:
+                python = venv_python(ROOT)
+                cmd = [python if python.is_file() else sys.executable, "-c",
+                       "import setup, sys; setup.resolve_custom_gguf(sys.argv[1], check=True)", path]
+            else:
+                if not (tokenizer := llamacpp.tokenizer()):
+                    continue
+                cmd = [tokenizer, "-m", path, "-p", "test"]
+            subprocess.run(cmd, cwd=TERM if name == polystrata.NAME else None, timeout=15, check=True,
+                           stdin=subprocess.DEVNULL, capture_output=True, **NO_WINDOW)
+            accepted.append(name)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            continue
+    return accepted
 
 
 def problems(c):
@@ -1518,6 +1543,7 @@ class Manager(QWidget):
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
             item.paths, item.family, item.active = paths, family, p
             item.runtimes = {}  # Last configuration selected for each runtime.
+            item.runtime_check, item.available = None, []
             for q in paths:
                 item.runtimes.setdefault(runtime(self.by_name(q.name)[1]).NAME, q)
             n = len(item.runtimes)
@@ -1703,29 +1729,49 @@ class Manager(QWidget):
                 self.profile.setItemData(i, str(path), Qt.ItemDataRole.ToolTipRole)
             self.profile.setCurrentIndex(profiles.index(self.cur))
 
-        self.add_runtime.hide()
-        if (model_path(c) or "").lower().endswith(".gguf") and not model_missing(c):
-            choices = [name for name in self.import_runtimes(self.arch) if name not in item.runtimes]
-            if choices:
-                self.other_runtimes = choices
-                self.add_runtime.setText(f"Add {choices[0]} settings" if len(choices) == 1 else "Add runtime…")
-                self.add_runtime.setToolTip("Create separate settings for the same model files.")
-                self.add_runtime.show()
+        self.show_add_runtime([])
+        path = model_path(c)
+        if not (path or "").lower().endswith(".gguf") or model_missing(c):
+            return
+        choices = [name for name in self.import_runtimes(self.arch) if name not in item.runtimes]
+        key = path, choices
+        if item.runtime_check == key:
+            return self.show_add_runtime(item.available)
+        item.runtime_check, item.available = key, []
+
+        def done(result):
+            if item.runtime_check != key or isinstance(result, Exception):
+                return
+            item.available = result
+            if self.cards.get(self.cur) is item:
+                self.show_add_runtime(result)
+
+        if choices:
+            self.background.run(lambda: checked_runtimes(path, choices), done)
+
+    def show_add_runtime(self, choices):
+        self.other_runtimes = choices
+        self.add_runtime.setVisible(bool(choices))
+        if choices:
+            self.add_runtime.setText(f"Add {choices[0]} settings" if len(choices) == 1 else "Add runtime…")
+            self.add_runtime.setToolTip("Create separate settings for the same model files.")
 
     def strata_available(self, arch):
         return (not arch or arch in strata.GGUF_ARCHS) and strata.compatible(self.strata_report) and bool(strata.executable())
 
     def import_runtimes(self, arch):
-        choices = ["llama.cpp"]
+        if not arch:
+            return []
+        choices = ["llama.cpp"] if llamacpp.executable() else []
         known = (self.discover.cat or {}).get("architectures")
-        if is_install(ROOT) and (not known or not arch or arch in known):
+        if is_install(ROOT) and (not known or arch in known):
             choices.append("PolyStrata")
         if self.strata_available(arch):
             choices.append("Strata")
         return choices
 
     def add_configuration(self):
-        if self.confirm_edits():
+        if self.other_runtimes and self.confirm_edits():
             self.choose_import(model_path(self.selected()[1]), self.other_runtimes)
 
     def show_problems(self):
@@ -3715,14 +3761,33 @@ class Manager(QWidget):
         if absent:
             QMessageBox.warning(self, "PolyStudio", "That folder doesn't have every file of the model:\n" + "\n".join(absent))
             return
-        choices = self.import_runtimes(gguf_meta(path).get("general.architecture"))
-        if choices == ["llama.cpp"] and not llamacpp.executable() and strata.executable():
-            reason = ("Strata does not support this model type." if strata.compatible(self.strata_report)
-                      else "Strata has no matching engine for this computer.")
-            QMessageBox.information(self, "Import GGUF", f"{reason} Set up llama.cpp under Runtimes to import it.")
-            self.pages.setCurrentIndex(3)
+        arch = gguf_meta(path).get("general.architecture")
+        if not arch:
+            QMessageBox.warning(self, "Import GGUF", "Couldn’t read the model architecture. Choose the first GGUF file.")
             return
-        self.choose_import(path, choices)
+        choices = self.import_runtimes(arch)
+        progress = QProgressDialog("Checking installed runtimes…", "Cancel", 0, 0, self)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.show()
+
+        def done(result):
+            progress.deleteLater()
+            if progress.wasCanceled():
+                return
+            progress.hide()
+            if isinstance(result, Exception):
+                return QMessageBox.warning(self, "Import GGUF", str(result))
+            if llamacpp.NAME in choices and not llamacpp.tokenizer():
+                result.append(llamacpp.NAME)
+            if result:
+                return self.choose_import(path, result)
+            if not llamacpp.executable():
+                QMessageBox.information(self, "Import GGUF", "No installed runtime accepted this file. Set up llama.cpp under Runtimes.")
+                self.pages.setCurrentIndex(3)
+            else:
+                QMessageBox.warning(self, "Import GGUF", "No installed runtime accepted this GGUF. Check the model files and runtime versions.")
+
+        self.background.run(lambda: checked_runtimes(path, choices), done)
 
     def choose_import(self, path, choices):
         name = choices[0]
@@ -3732,6 +3797,10 @@ class Manager(QWidget):
             name, ok = QInputDialog.getItem(self, "Import GGUF", "Runtime", choices, index, False)
             if not ok:
                 return
+        if name == llamacpp.NAME and not llamacpp.tokenizer() and QMessageBox.question(
+                self, "Import GGUF", "This installation has no llama-tokenize to check model support. Import with llama.cpp anyway?"
+        ) != QMessageBox.StandardButton.Yes:
+            return
         self.import_gguf(path, name)
 
     def import_gguf(self, path, runtime):

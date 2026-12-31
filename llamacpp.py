@@ -23,6 +23,13 @@ def executable():
     return shutil.which(saved or "llama-server") or ""
 
 
+def tokenizer():
+    if exe := executable():
+        tool = Path(exe).resolve().with_name("llama-tokenize" + (".exe" if exe.lower().endswith(".exe") else ""))
+        if tool.is_file():
+            return tool
+
+
 def set_executable(path):
     QSettings("polystrata", "manager").setValue(SETTINGS_KEY, str(Path(path).absolute()))
 
